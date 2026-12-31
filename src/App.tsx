@@ -38,6 +38,7 @@ import type {
   NavSection,
   ProviderStatus,
   ScanRecord,
+  UploadedProject,
   VulnAiSettings,
 } from './types/vulnai';
 import { parseStructuredAiAnalysis, runDeterministicScan } from './utils/scanner';
@@ -182,6 +183,8 @@ export default function App() {
   const [findings, setFindings] = useState<FindingRecord[]>(() =>
     loadJsonStorage<FindingRecord[]>(STORAGE_KEYS.findings, [])
   );
+  const [selectedUploadedProject, setSelectedUploadedProject] = useState<UploadedProject | null>(null);
+  const [selectedFindingForOpenCode, setSelectedFindingForOpenCode] = useState<string | null>(null);
   const [scans, setScans] = useState<ScanRecord[]>(() =>
     loadJsonStorage<ScanRecord[]>(STORAGE_KEYS.scans, [])
   );
@@ -918,6 +921,10 @@ export default function App() {
               onOpenHuggingFace={() => setActiveSection('huggingface')}
               isTestingInference={isTestingInference}
               isBenchmarking={isBenchmarking}
+              findings={findings}
+              bridgeUrl={settings.companionUrl}
+              projectId={selectedUploadedProject?.project_id}
+              initialFindingId={selectedFindingForOpenCode ?? undefined}
             />
           ) : null}
 
@@ -933,6 +940,7 @@ export default function App() {
 
           {activeSection === 'scanner' ? (
             <SecurityScannerView
+              bridgeUrl={settings.companionUrl}
               allModels={allModels}
               selectedModelUid={selectedModelUid}
               assignments={assignments}
@@ -943,6 +951,7 @@ export default function App() {
               onOpenControlCenter={() => setActiveSection('ai-control-center')}
               isScanning={isScanning}
               lastScanNotice={lastScanNotice}
+              onProjectSelected={setSelectedUploadedProject}
             />
           ) : null}
 
@@ -962,6 +971,10 @@ export default function App() {
                 setFindings((prev) => prev.map((f) => (f.id === id ? { ...f, status } : f)))
               }
               onGoToScanner={() => setActiveSection('scanner')}
+              onInvestigate={(findingId) => {
+                setSelectedFindingForOpenCode(findingId);
+                setActiveSection('ai-control-center');
+              }}
             />
           ) : null}
 

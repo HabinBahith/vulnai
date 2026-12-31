@@ -5,6 +5,7 @@ import type {
   ProviderKind,
   ProviderStatus,
   SystemMetrics,
+  UploadedProject,
 } from '../types/vulnai';
 
 export interface HfQueryOptions {
@@ -655,5 +656,353 @@ export async function testMagnitudeInference(
     modelId,
     [{ role: 'user', content: MAGNITUDE_TEST_PROMPT }],
     { bridgeUrl, maxTokens: 64, temperature: 0.0 }
+  );
+}
+
+export interface OpenCodeHealthResult {
+  connected: boolean;
+  state: 'online' | 'offline' | 'error';
+  serverUrl: string | null;
+  version: string | null;
+  latencyMs: number | null;
+  error: string | null;
+}
+
+export interface OpenCodePermission {
+  id: string;
+  permission: string;
+  patterns?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+export interface OpenCodeSessionResponse {
+  sessionId: string;
+  status: string;
+  response: string | null;
+}
+
+async function bridgeJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, init);
+  const payload = (await response.json()) as Record<string, unknown>;
+  if (!response.ok) {
+    const detail = typeof payload.detail === 'string' ? payload.detail : `Bridge returned HTTP ${response.status}.`;
+    throw new Error(detail);
+  }
+  return payload as T;
+}
+
+export async function checkOpenCodeHealth(bridgeUrl = DEFAULT_MAGNITUDE_BRIDGE_URL): Promise<OpenCodeHealthResult> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  try {
+    const data = await bridgeJson<{
+      connected?: boolean;
+      status?: string;
+      url?: string;
+      version?: string | null;
+      latency_ms?: number | null;
+      error?: string | null;
+    }>(`${base}/api/opencode/health`, { signal: AbortSignal.timeout(6000) });
+    return {
+      connected: data.connected === true,
+      state: data.connected === true ? 'online' : data.status === 'offline' ? 'offline' : 'error',
+      serverUrl: typeof data.url === 'string' ? data.url : null,
+      version: typeof data.version === 'string' ? data.version : null,
+      latencyMs: typeof data.latency_ms === 'number' ? data.latency_ms : null,
+      error: typeof data.error === 'string' ? data.error : data.connected ? null : 'OpenCode is offline.',
+    };
+  } catch (error) {
+    return {
+      connected: false,
+      state: 'error',
+      serverUrl: null,
+      version: null,
+      latencyMs: null,
+      error: error instanceof Error ? error.message : 'Unable to reach the local bridge.',
+    };
+  }
+}
+
+export async function testOpenCode(
+  bridgeUrl: string,
+  prompt: string,
+  projectId?: string
+): Promise<{ ok: boolean; sessionId: string; response: string | null }> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  const data = await bridgeJson<{
+    ok?: boolean;
+    session_id?: string;
+    response?: string | null;
+  }>(`${base}/api/opencode/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt, project_id: projectId || undefined }),
+    signal: AbortSignal.timeout(120000),
+  });
+  return {
+    ok: data.ok === true,
+    sessionId: typeof data.session_id === 'string' ? data.session_id : '',
+    response: typeof data.response === 'string' ? data.response : null,
+  };
+}
+
+export async function submitOpenCodeInvestigation(
+  bridgeUrl: string,
+  finding: {
+    title: string;
+    ruleId: string;
+    severity: string;
+    filename: string;
+    lineNumber: number;
+    evidence: string;
+    explanation: string;
+    recommendedFix: string;
+  },
+  projectId?: string
+): Promise<{ sessionId: string; message: string }> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  const data = await bridgeJson<{ session_id: string; message: string }>(
+    `${base}/api/opencode/investigate`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project_id: projectId || undefined,
+        finding_title: finding.title,
+        rule_id: finding.ruleId,
+        severity: finding.severity,
+        filename: finding.filename,
+        line_number: finding.lineNumber,
+        evidence: finding.evidence,
+        explanation: finding.explanation,
+        recommended_fix: finding.recommendedFix,
+      }),
+      signal: AbortSignal.timeout(35000),
+    }
+  );
+  return { sessionId: data.session_id, message: data.message };
+}
+
+export async function fetchOpenCodeSessionResponse(
+  bridgeUrl: string,
+  sessionId: string
+): Promise<OpenCodeSessionResponse> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  const data = await bridgeJson<{ session_id: string; status: string; response: string | null }>(
+    `${base}/api/opencode/sessions/${encodeURIComponent(sessionId)}/response`,
+    { signal: AbortSignal.timeout(25000) }
+  );
+  return {
+    sessionId: data.session_id,
+    status: data.status,
+    response: typeof data.response === 'string' ? data.response : null,
+  };
+}
+
+export async function fetchOpenCodePermissions(
+  bridgeUrl: string,
+  sessionId: string
+): Promise<OpenCodePermission[]> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  const data = await bridgeJson<{ permissions: unknown }>(
+    `${base}/api/opencode/sessions/${encodeURIComponent(sessionId)}/permissions`,
+    { signal: AbortSignal.timeout(12000) }
+  );
+  if (!Array.isArray(data.permissions)) return [];
+  return data.permissions.flatMap((item): OpenCodePermission[] => {
+    if (!item || typeof item !== 'object') return [];
+    const permission = item as Record<string, unknown>;
+    const id = permission.id ?? permission.permissionID;
+    if (typeof id !== 'string') return [];
+    return [{
+      id,
+      permission: typeof permission.action === 'string'
+        ? permission.action
+        : typeof permission.permission === 'string'
+          ? permission.permission
+          : typeof permission.message === 'string'
+            ? permission.message
+            : 'Requested action',
+      patterns: Array.isArray(permission.resources)
+        ? permission.resources.filter((resource): resource is string => typeof resource === 'string')
+        : Array.isArray(permission.patterns)
+          ? permission.patterns.filter((pattern): pattern is string => typeof pattern === 'string')
+          : undefined,
+      metadata: permission.metadata && typeof permission.metadata === 'object'
+        ? permission.metadata as Record<string, unknown>
+        : undefined,
+    }];
+  });
+}
+
+export async function respondToOpenCodePermission(
+  bridgeUrl: string,
+  sessionId: string,
+  permissionId: string,
+  response: 'once' | 'reject'
+): Promise<void> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  await bridgeJson(`${base}/api/opencode/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(permissionId)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ response }),
+    signal: AbortSignal.timeout(12000),
+  });
+}
+
+export async function uploadProjectFiles(
+  bridgeUrl: string,
+  name: string,
+  files: Array<{ path: string; content: string }>
+): Promise<UploadedProject> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  return bridgeJson<UploadedProject>(`${base}/api/projects`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name,
+      files: files.map((file) => ({
+        path: file.path,
+        content_base64: file.content,
+      })),
+    }),
+    signal: AbortSignal.timeout(120000),
+  });
+}
+
+export async function uploadProjectZip(
+  bridgeUrl: string,
+  name: string,
+  archiveBase64: string
+): Promise<UploadedProject> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  return bridgeJson<UploadedProject>(`${base}/api/projects/zip`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, archive_base64: archiveBase64 }),
+    signal: AbortSignal.timeout(120000),
+  });
+}
+
+export async function listUploadedProjects(bridgeUrl: string): Promise<UploadedProject[]> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  const data = await bridgeJson<{ projects: UploadedProject[] }>(
+    `${base}/api/projects`,
+    { signal: AbortSignal.timeout(12000) }
+  );
+  return data.projects;
+}
+
+export async function getUploadedProjectFile(
+  bridgeUrl: string,
+  projectId: string,
+  path: string
+): Promise<{ path: string; content: string; size: number }> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  const params = new URLSearchParams({ path });
+  return bridgeJson(`${base}/api/projects/${encodeURIComponent(projectId)}/file?${params}`, {
+    signal: AbortSignal.timeout(12000),
+  });
+}
+
+export async function deleteUploadedProject(bridgeUrl: string, projectId: string): Promise<void> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  await bridgeJson(`${base}/api/projects/${encodeURIComponent(projectId)}`, {
+    method: 'DELETE',
+    signal: AbortSignal.timeout(12000),
+  });
+}
+
+export async function scanUploadedProject(
+  bridgeUrl: string,
+  projectId: string
+): Promise<{ projectId: string; findingCount: number; findings: Array<{
+  rule_id: string;
+  title: string;
+  severity: string;
+  filename: string;
+  line_number: number;
+  evidence: string;
+  category: string;
+}> }> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  const data = await bridgeJson<{
+    project_id: string;
+    finding_count: number;
+    findings: Array<{
+      rule_id: string;
+      title: string;
+      severity: string;
+      filename: string;
+      line_number: number;
+      evidence: string;
+      category: string;
+    }>;
+  }>(`${base}/api/projects/${encodeURIComponent(projectId)}/scan`, {
+    method: 'POST',
+    signal: AbortSignal.timeout(120000),
+  });
+  return {
+    projectId: data.project_id,
+    findingCount: data.finding_count,
+    findings: data.findings,
+  };
+}
+
+export interface ProposedProjectPatch {
+  patch_id: string;
+  project_id: string;
+  finding_id: string;
+  file: string;
+  original: string;
+  proposed: string;
+  diff: string;
+  explanation: string;
+  status: 'pending' | 'approved' | 'rejected' | 'reverted';
+  backup?: string;
+}
+
+export async function proposeProjectPatch(
+  bridgeUrl: string,
+  projectId: string,
+  patch: {
+    findingId?: string;
+    file: string;
+    original: string;
+    proposed: string;
+    explanation?: string;
+  }
+): Promise<ProposedProjectPatch> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  return bridgeJson<ProposedProjectPatch>(
+    `${base}/api/projects/${encodeURIComponent(projectId)}/patches`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project_id: projectId,
+        finding_id: patch.findingId ?? '',
+        file: patch.file,
+        original: patch.original,
+        proposed: patch.proposed,
+        explanation: patch.explanation ?? '',
+      }),
+      signal: AbortSignal.timeout(12000),
+    }
+  );
+}
+
+export async function decideProjectPatch(
+  bridgeUrl: string,
+  projectId: string,
+  patchId: string,
+  decision: 'approve' | 'reject' | 'revert'
+): Promise<ProposedProjectPatch> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  return bridgeJson<ProposedProjectPatch>(
+    `${base}/api/projects/${encodeURIComponent(projectId)}/patches/${encodeURIComponent(patchId)}/${decision}`,
+    {
+      method: 'POST',
+      signal: AbortSignal.timeout(12000),
+    }
   );
 }

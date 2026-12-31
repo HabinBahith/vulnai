@@ -255,3 +255,21 @@ export interface VulnAiSettings {
   crtScanlines: boolean;
   inferenceParams: InferenceParams;
 }
+
+export interface UploadedProjectFile {
+  path: string;
+  size: number;
+  language: string | null;
+}
+
+export interface UploadedProject {
+  project_id: string;
+  name: string;
+  directory: string;
+  file_count: number;
+  total_size: number;
+  files: UploadedProjectFile[];
+  languages: string[];
+  manifests: string[];
+  configs: string[];
+}

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Check,
@@ -23,10 +23,25 @@ import type {
   InferenceEvent,
   InferenceParams,
   LocalModel,
+  FindingRecord,
   ProviderStatus,
 } from '../types/vulnai';
 import { formatBytes, isLoopbackUrl } from '../utils/scanner';
 import { ConnectionStatusText, SectionHeader } from './StatusBadge';
+import {
+  checkOpenCodeHealth,
+  fetchOpenCodePermissions,
+  fetchOpenCodeSessionResponse,
+  respondToOpenCodePermission,
+  submitOpenCodeInvestigation,
+  testOpenCode,
+  getUploadedProjectFile,
+  proposeProjectPatch,
+  decideProjectPatch,
+  type OpenCodeHealthResult,
+  type OpenCodePermission,
+  type ProposedProjectPatch,
+} from '../services/api';
 
 type ControlTab =
   | 'providers'
@@ -34,7 +49,8 @@ type ControlTab =
   | 'intelligence'
   | 'assignments'
   | 'monitor'
-  | 'companion';
+  | 'companion'
+  | 'opencode';
 
 type InventoryFilter = 'all' | 'ollama' | 'magnitude' | 'custom' | 'available' | 'selected';
 
@@ -71,6 +87,10 @@ interface AiControlCenterViewProps {
   onOpenHuggingFace: () => void;
   isTestingInference: boolean;
   isBenchmarking: boolean;
+  findings: FindingRecord[];
+  bridgeUrl: string;
+  projectId?: string;
+  initialFindingId?: string;
 }
 
 const ASSIGNMENT_ROLES: Array<{ role: AssignmentRole; title: string; subtitle: string; primary?: boolean }> = [
@@ -121,6 +141,10 @@ export function AiControlCenterView({
   onOpenHuggingFace,
   isTestingInference,
   isBenchmarking,
+  findings,
+  bridgeUrl,
+  projectId,
+  initialFindingId,
 }: AiControlCenterViewProps) {
   const [activeTab, setActiveTab] = useState<ControlTab>('providers');
   const [inventoryFilter, setInventoryFilter] = useState<InventoryFilter>('all');
@@ -161,11 +185,190 @@ export function AiControlCenterView({
   const [compareA, setCompareA] = useState<string>('');
   const [compareB, setCompareB] = useState<string>('');
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [openCodeHealth, setOpenCodeHealth] = useState<OpenCodeHealthResult | null>(null);
+  const [openCodeChecking, setOpenCodeChecking] = useState(false);
+  const [selectedFindingId, setSelectedFindingId] = useState('');
+  const [openCodeSessionId, setOpenCodeSessionId] = useState<string | null>(null);
+  const [openCodeResponse, setOpenCodeResponse] = useState<string | null>(null);
+  const [openCodeStatus, setOpenCodeStatus] = useState('idle');
+  const [openCodePolling, setOpenCodePolling] = useState(false);
+  const [openCodeError, setOpenCodeError] = useState<string | null>(null);
+  const [openCodePermissions, setOpenCodePermissions] = useState<OpenCodePermission[]>([]);
+  const [permissionError, setPermissionError] = useState<string | null>(null);
+  const [respondingPermissionId, setRespondingPermissionId] = useState<string | null>(null);
+  const [openCodeTestPrompt, setOpenCodeTestPrompt] = useState(
+    'Reply exactly: VULNAI OpenCode connected successfully.'
+  );
+  const [openCodeTestResult, setOpenCodeTestResult] = useState<string | null>(null);
+  const [patchOriginal, setPatchOriginal] = useState('');
+  const [patchProposed, setPatchProposed] = useState('');
+  const [patchExplanation, setPatchExplanation] = useState('');
+  const [proposedPatch, setProposedPatch] = useState<ProposedProjectPatch | null>(null);
+  const [patchError, setPatchError] = useState<string | null>(null);
+  const selectedFinding = findings.find((finding) => finding.id === selectedFindingId) ?? null;
+
+  useEffect(() => {
+    if (initialFindingId) setSelectedFindingId(initialFindingId);
+  }, [initialFindingId]);
+
+  useEffect(() => {
+    if (!selectedFinding || !projectId) return;
+    void getUploadedProjectFile(bridgeUrl, projectId, selectedFinding.filename)
+      .then((file) => {
+        setPatchOriginal(file.content);
+        setPatchProposed('');
+        setPatchError(null);
+      })
+      .catch((error) => {
+        setPatchError(error instanceof Error ? error.message : 'Could not load affected project file.');
+      });
+  }, [bridgeUrl, projectId, selectedFinding]);
+
+  useEffect(() => {
+    let active = true;
+    void checkOpenCodeHealth(bridgeUrl).then((health) => {
+      if (active) setOpenCodeHealth(health);
+    });
+    return () => {
+      active = false;
+    };
+  }, [bridgeUrl]);
 
   const selectedModel = useMemo(
     () => allModels.find((m) => m.uid === selectedModelUid) ?? null,
     [allModels, selectedModelUid]
   );
+
+  const handleOpenCodeCheck = async () => {
+    setOpenCodeChecking(true);
+    setOpenCodeHealth(await checkOpenCodeHealth(bridgeUrl));
+    setOpenCodeChecking(false);
+  };
+
+  const handleOpenCodeTest = async () => {
+    setOpenCodeError(null);
+    setOpenCodeTestResult(null);
+    try {
+      const result = await testOpenCode(bridgeUrl, openCodeTestPrompt, projectId);
+      setOpenCodeTestResult(result.response ?? 'OpenCode did not return a response.');
+      if (result.sessionId) setOpenCodeSessionId(result.sessionId);
+    } catch (error) {
+      setOpenCodeError(error instanceof Error ? error.message : 'OpenCode test failed.');
+    }
+  };
+
+  const handleOpenCodeInvestigation = async () => {
+    if (!selectedFinding) return;
+    setOpenCodeError(null);
+    setOpenCodeSessionId(null);
+    setOpenCodeResponse(null);
+    setOpenCodePermissions([]);
+    setPermissionError(null);
+    setOpenCodePolling(false);
+    try {
+      const result = await submitOpenCodeInvestigation(bridgeUrl, {
+        title: selectedFinding.title,
+        ruleId: selectedFinding.ruleId,
+        severity: selectedFinding.severity,
+        filename: selectedFinding.filename,
+        lineNumber: selectedFinding.lineNumber,
+        evidence: selectedFinding.evidenceSnippet,
+        explanation: selectedFinding.explanation,
+        recommendedFix: selectedFinding.recommendedFix,
+      }, projectId);
+      setOpenCodeSessionId(result.sessionId);
+      setOpenCodeStatus('busy');
+      setOpenCodePolling(true);
+    } catch (error) {
+      setOpenCodeError(error instanceof Error ? error.message : 'OpenCode investigation failed.');
+    }
+  };
+
+  useEffect(() => {
+    if (!openCodePolling || !openCodeSessionId) return undefined;
+    let active = true;
+    let attempts = 0;
+    let timer: number | undefined;
+
+    const poll = async () => {
+      attempts += 1;
+      try {
+        const result = await fetchOpenCodeSessionResponse(bridgeUrl, openCodeSessionId);
+        if (!active) return;
+        setOpenCodeStatus(result.status);
+        if (result.response) setOpenCodeResponse(result.response);
+        try {
+          setOpenCodePermissions(await fetchOpenCodePermissions(bridgeUrl, openCodeSessionId));
+          setPermissionError(null);
+        } catch (error) {
+          setPermissionError(error instanceof Error ? error.message : 'Could not retrieve OpenCode permission requests.');
+        }
+        if (result.response && result.status !== 'busy' && result.status !== 'retry') {
+          setOpenCodePolling(false);
+          return;
+        }
+      } catch (error) {
+        if (active) setOpenCodeError(error instanceof Error ? error.message : 'Could not retrieve the OpenCode response.');
+      }
+      if (active && attempts < 100) {
+        timer = window.setTimeout(() => void poll(), 3000);
+      } else if (active) {
+        setOpenCodePolling(false);
+      }
+    };
+
+    timer = window.setTimeout(() => void poll(), 1500);
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [bridgeUrl, openCodePolling, openCodeSessionId]);
+
+  const handleOpenCodePermission = async (permissionId: string, response: 'once' | 'reject') => {
+    if (!openCodeSessionId) return;
+    setRespondingPermissionId(permissionId);
+    setPermissionError(null);
+    try {
+      await respondToOpenCodePermission(bridgeUrl, openCodeSessionId, permissionId, response);
+      setOpenCodePermissions((current) => current.filter((permission) => permission.id !== permissionId));
+    } catch (error) {
+      setPermissionError(error instanceof Error ? error.message : 'Could not submit the permission decision.');
+    } finally {
+      setRespondingPermissionId(null);
+    }
+  };
+
+  const handleProposePatch = async () => {
+    if (!projectId || !selectedFinding) return;
+    setPatchError(null);
+    try {
+      const patch = await proposeProjectPatch(bridgeUrl, projectId, {
+        findingId: selectedFinding.id,
+        file: selectedFinding.filename,
+        original: patchOriginal,
+        proposed: patchProposed,
+        explanation: patchExplanation,
+      });
+      setProposedPatch(patch);
+    } catch (error) {
+      setPatchError(error instanceof Error ? error.message : 'Could not create patch proposal.');
+    }
+  };
+
+  const handlePatchDecision = async (decision: 'approve' | 'reject' | 'revert') => {
+    if (!projectId || !proposedPatch) return;
+    setPatchError(null);
+    try {
+      setProposedPatch(await decideProjectPatch(
+        bridgeUrl,
+        projectId,
+        proposedPatch.patch_id,
+        decision
+      ));
+    } catch (error) {
+      setPatchError(error instanceof Error ? error.message : 'Could not update patch.');
+    }
+  };
 
   const connectedProvidersCount = providers.filter((p) => p.state === 'online').length;
   const activeEngine = selectedModel?.providerName ?? (connectedProvidersCount > 0 ? 'Idle (select model)' : 'None connected');
@@ -287,7 +490,7 @@ export function AiControlCenterView({
   };
 
   const copySetupCommand = () => {
-    const cmd = 'pip install -r backend/requirements.txt && uvicorn backend.magnitude_bridge:app --host 127.0.0.1 --port 8765';
+    const cmd = './scripts/start-vulnai.sh';
     navigator.clipboard?.writeText(cmd).catch(() => {});
     setCopiedCmd(true);
     window.setTimeout(() => setCopiedCmd(false), 1800);
@@ -302,6 +505,7 @@ export function AiControlCenterView({
     { id: 'intelligence', label: 'Model Intelligence' },
     { id: 'assignments', label: 'AI Assignments' },
     { id: 'monitor', label: 'Inference Monitor' },
+    { id: 'opencode', label: 'OpenCode' },
     { id: 'companion', label: 'Companion Setup' },
   ];
 
@@ -1353,15 +1557,261 @@ export function AiControlCenterView({
             </div>
           ) : null}
 
+          {activeTab === 'opencode' ? (
+            <div className="space-y-5">
+              <section className="border border-[#1A2E27] bg-[#0B110F] p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-lg font-semibold text-[#D9F2E6]">OpenCode Investigation Agent</h3>
+                    <p className="mt-1 text-sm text-[#84A899]">
+                      OpenCode investigates scanner findings in the current repository. Prompts run in read-only Plan mode.
+                    </p>
+                  </div>
+                  <ConnectionStatusText
+                    state={openCodeHealth?.state ?? 'checking'}
+                    labelOverride={
+                      openCodeHealth?.state === 'online'
+                        ? 'Connected'
+                        : openCodeHealth?.state === 'error'
+                          ? 'Error'
+                          : openCodeHealth
+                            ? 'Offline'
+                            : 'Checking'
+                    }
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-[#84A899]">
+                  <span>Server: {openCodeHealth?.serverUrl ?? 'http://127.0.0.1:4096'}/api/info</span>
+                  {openCodeHealth?.version ? <span>Version: {openCodeHealth.version}</span> : null}
+                  {openCodeHealth?.latencyMs !== null && openCodeHealth?.latencyMs !== undefined
+                    ? <span>{openCodeHealth.latencyMs} ms</span>
+                    : null}
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenCodeCheck()}
+                    disabled={openCodeChecking}
+                    className="px-3 py-1.5 border border-[#1A2E27] text-[#29E3F5] hover:border-[#29E3F5] disabled:opacity-50"
+                  >
+                    {openCodeChecking ? 'Testing...' : 'Test Connection'}
+                  </button>
+                </div>
+                {!openCodeHealth?.connected && openCodeHealth?.error ? (
+                  <p className="border border-[#FF5470]/30 bg-[#1B0B0F] p-3 text-xs text-[#FF8A9B]">{openCodeHealth.error}</p>
+                ) : null}
+                <div className="border border-[#1A2E27] bg-[#060908] p-3 space-y-2">
+                  <label htmlFor="opencode-test-prompt" className="block font-mono text-xs text-[#84A899]">
+                    Test prompt
+                  </label>
+                  <textarea
+                    id="opencode-test-prompt"
+                    rows={2}
+                    value={openCodeTestPrompt}
+                    onChange={(event) => setOpenCodeTestPrompt(event.target.value)}
+                    className="w-full bg-[#0B110F] border border-[#1A2E27] px-3 py-2 font-mono text-xs text-[#D9F2E6]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenCodeTest()}
+                    disabled={!openCodeHealth?.connected}
+                    className="px-3 py-1.5 border border-[#29E3F5]/50 text-[#29E3F5] font-mono text-xs disabled:opacity-50"
+                  >
+                    Test OpenCode
+                  </button>
+                  {openCodeTestResult ? (
+                    <pre className="whitespace-pre-wrap text-xs text-[#34F5A5] border-t border-[#1A2E27] pt-2">
+                      {openCodeTestResult}
+                    </pre>
+                  ) : null}
+                </div>
+                <div className="border-t border-[#1A2E27] pt-4 space-y-3">
+                  <div className="font-mono text-xs text-[#84A899]">
+                    Current project session:{' '}
+                    <span className="text-[#D9F2E6]">{openCodeSessionId ?? 'No investigation session yet'}</span>
+                    {openCodeSessionId ? <span className="ml-2 text-[#29E3F5]">({openCodeStatus})</span> : null}
+                  </div>
+                  <label htmlFor="opencode-finding" className="block font-mono text-xs text-[#84A899]">
+                    Finding to investigate
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <select
+                      id="opencode-finding"
+                      value={selectedFindingId}
+                      onChange={(event) => setSelectedFindingId(event.target.value)}
+                      className="flex-1 bg-[#060908] border border-[#1A2E27] px-3 py-2 font-mono text-xs text-[#D9F2E6]"
+                    >
+                      <option value="">Select a scanner finding...</option>
+                      {findings.map((finding) => (
+                        <option key={finding.id} value={finding.id}>
+                          [{finding.severity}] {finding.title} — {finding.filename}:{finding.lineNumber}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenCodeInvestigation()}
+                      disabled={!selectedFinding || !openCodeHealth?.connected || openCodePolling}
+                      className="px-4 py-2 bg-[#34F5A5] text-[#04100B] font-mono text-xs font-semibold disabled:opacity-50"
+                    >
+                      {openCodePolling ? 'Investigating...' : 'Investigate with OpenCode'}
+                    </button>
+                  </div>
+                  {findings.length === 0 ? (
+                    <p className="text-xs text-[#84A899]">Run the VULNAI scanner first to make a finding available here.</p>
+                  ) : null}
+                </div>
+              </section>
+
+              {openCodeError ? (
+                <div role="alert" className="border border-[#FF5470]/40 bg-[#1B0B0F] p-4 text-sm text-[#FF8A9B]">
+                  {openCodeError}
+                </div>
+              ) : null}
+
+              {openCodePermissions.length > 0 ? (
+                <section className="border border-[#F5B041]/50 bg-[#141008] p-5 space-y-3">
+                  <h4 className="font-mono text-sm font-semibold text-[#F5B041]">OpenCode permission requests</h4>
+                  <p className="text-xs text-[#D9F2E6]">
+                    No permission is accepted automatically. Approve only a request you have reviewed; approval is limited to this request.
+                  </p>
+                  {openCodePermissions.map((permission) => (
+                    <div key={permission.id} className="border border-[#3A2D17] bg-[#0B110F] p-3 space-y-2">
+                      <div className="font-mono text-xs text-[#D9F2E6]">{permission.permission}</div>
+                      {permission.patterns?.length ? (
+                        <div className="font-mono text-[11px] text-[#84A899] break-all">{permission.patterns.join(', ')}</div>
+                      ) : null}
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenCodePermission(permission.id, 'once')}
+                          disabled={respondingPermissionId === permission.id}
+                          className="px-3 py-1.5 bg-[#F5B041] text-[#140E02] font-mono text-xs disabled:opacity-50"
+                        >
+                          Approve once
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenCodePermission(permission.id, 'reject')}
+                          disabled={respondingPermissionId === permission.id}
+                          className="px-3 py-1.5 border border-[#FF5470]/50 text-[#FF8A9B] font-mono text-xs disabled:opacity-50"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </section>
+              ) : null}
+              {permissionError ? (
+                <p role="status" className="text-xs text-[#F5B041]">Permission status unavailable: {permissionError}</p>
+              ) : null}
+
+              {openCodeResponse ? (
+                <section className="border border-[#1A2E27] bg-[#0B110F] p-5 space-y-3">
+                  <h4 className="font-display text-base font-semibold text-[#D9F2E6]">OpenCode response / proposed diff</h4>
+                  <pre className="max-h-[36rem] overflow-auto whitespace-pre-wrap break-words border border-[#1A2E27] bg-[#060908] p-4 font-mono text-xs text-[#D9F2E6]">
+                    {openCodeResponse}
+                  </pre>
+                  <p className="text-xs text-[#84A899]">
+                    This is a proposal only. VULNAI does not apply the diff or execute project code; review and apply changes yourself, then rerun the Security Scanner.
+                  </p>
+                </section>
+              ) : null}
+
+              {projectId && selectedFinding ? (
+                <section className="border border-[#1A2E27] bg-[#0B110F] p-5 space-y-3">
+                  <h4 className="font-display text-base font-semibold text-[#D9F2E6]">Proposed correction / patch review</h4>
+                  <div className="font-mono text-xs text-[#84A899]">
+                    {selectedFinding.filename}:{selectedFinding.lineNumber}
+                  </div>
+                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+                    <label className="font-mono text-xs text-[#84A899]">
+                      Original code
+                      <textarea
+                        rows={12}
+                        value={patchOriginal}
+                        onChange={(event) => setPatchOriginal(event.target.value)}
+                        className="mt-1 w-full bg-[#060908] border border-[#1A2E27] p-3 text-[#D9F2E6]"
+                      />
+                    </label>
+                    <label className="font-mono text-xs text-[#84A899]">
+                      Proposed code
+                      <textarea
+                        rows={12}
+                        value={patchProposed}
+                        onChange={(event) => setPatchProposed(event.target.value)}
+                        className="mt-1 w-full bg-[#060908] border border-[#1A2E27] p-3 text-[#34F5A5]"
+                      />
+                    </label>
+                  </div>
+                  <input
+                    value={patchExplanation}
+                    onChange={(event) => setPatchExplanation(event.target.value)}
+                    placeholder="Explanation of the proposed correction"
+                    className="w-full bg-[#060908] border border-[#1A2E27] px-3 py-2 font-mono text-xs text-[#D9F2E6]"
+                  />
+                  {patchError ? (
+                    <div role="alert" className="text-xs text-[#FF5470]">{patchError}</div>
+                  ) : null}
+                  {proposedPatch ? (
+                    <div className="space-y-3">
+                      <pre className="max-h-72 overflow-auto whitespace-pre-wrap border border-[#1A2E27] bg-[#060908] p-3 font-mono text-xs text-[#D9F2E6]">
+                        {proposedPatch.diff}
+                      </pre>
+                      <div className="font-mono text-xs text-[#84A899]">Status: {proposedPatch.status}</div>
+                      <div className="flex flex-wrap gap-2">
+                        {proposedPatch.status === 'pending' ? (
+                          <button
+                            type="button"
+                            onClick={() => void handlePatchDecision('approve')}
+                            className="px-3 py-1.5 bg-[#34F5A5] text-[#04100B] font-mono text-xs"
+                          >
+                            Approve and apply
+                          </button>
+                        ) : null}
+                        {proposedPatch.status === 'pending' ? (
+                          <button
+                            type="button"
+                            onClick={() => void handlePatchDecision('reject')}
+                            className="px-3 py-1.5 border border-[#FF5470]/50 text-[#FF8A9B] font-mono text-xs"
+                          >
+                            Reject patch
+                          </button>
+                        ) : null}
+                        {proposedPatch.status === 'approved' ? (
+                          <button
+                            type="button"
+                            onClick={() => void handlePatchDecision('revert')}
+                            className="px-3 py-1.5 border border-[#F5B041]/50 text-[#F5B041] font-mono text-xs"
+                          >
+                            Revert to original
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleProposePatch()}
+                      disabled={!patchOriginal || !patchProposed}
+                      className="px-3 py-1.5 border border-[#34F5A5]/50 text-[#34F5A5] font-mono text-xs disabled:opacity-50"
+                    >
+                      Review proposed patch
+                    </button>
+                  )}
+                </section>
+              ) : null}
+            </div>
+          ) : null}
+
           {/* TAB 6: COMPANION SETUP */}
           {activeTab === 'companion' ? (
             <div className="border border-[#1A2E27] bg-[#0B110F] p-5 sm:p-6 space-y-5">
               <div>
                 <h3 className="font-display text-lg font-semibold text-[#D9F2E6]">
-                  Python FastAPI Local Companion Service
+                  Unified Local FastAPI Bridge
                 </h3>
                 <p className="mt-1 text-sm text-[#84A899] max-w-3xl">
-                  Runs strictly on <span className="font-mono text-[#D9F2E6]">127.0.0.1:8765</span> to discover local desktop inference services safely with CORS allowlists, request timeouts, and zero public exposure.
+                  One VULNAI-managed service on <span className="font-mono text-[#D9F2E6]">127.0.0.1:8765</span> serves Magnitude, OpenCode, and existing provider discovery endpoints. It uses exact-origin CORS and remains loopback-only.
                 </p>
               </div>
 
@@ -1393,11 +1843,10 @@ export function AiControlCenterView({
               </div>
 
                 <div className="border border-[#1A2E27] bg-[#060908] p-4 font-mono text-xs text-[#29E3F5] space-y-1.5 overflow-x-auto">
-                  <div className="text-[#84A899]"># Magnitude Local Bridge (Ubuntu laptop, loopback only)</div>
-                  <div>cd backend && python3 -m venv .venv && source .venv/bin/activate</div>
-                  <div>pip install -r requirements.txt</div>
-                  <div>cp .env.example .env  # set VULNAI_ALLOWED_ORIGINS to your frontend origin</div>
-                  <div>uvicorn magnitude_bridge:app --host 127.0.0.1 --port 8765</div>
+                  <div className="text-[#84A899]"># Start Magnitude, bridge, and the website (OpenCode starts when its CLI is available)</div>
+                  <div>./scripts/start-vulnai.sh</div>
+                  <div># Stop only processes started by VULNAI</div>
+                  <div>./scripts/stop-vulnai.sh</div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs font-mono">
@@ -1405,6 +1854,10 @@ export function AiControlCenterView({
                     'GET /api/magnitude/health',
                     'GET /api/magnitude/models',
                     'POST /api/magnitude/chat',
+                    'GET /api/opencode/health',
+                    'POST /api/opencode/investigate',
+                    'GET /api/opencode/sessions/{id}/response',
+                    'GET /api/opencode/sessions/{id}/permissions',
                     'GET /api/health',
                     'GET /api/providers',
                     'GET /api/providers/ollama/models',

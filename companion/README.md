@@ -1,21 +1,22 @@
-# VULNAI Local Companion Service
+# VULNAI Local Companion API (unified bridge)
 
-The VULNAI Local Companion Service runs on your own machine (`127.0.0.1:8765`) so the web dashboard can safely inspect locally running AI engines without exposing them to the public internet.
+The existing companion routes are loaded into `backend/magnitude_bridge.py`, so provider discovery and Hugging Face requests share the same loopback FastAPI process as Magnitude and OpenCode. Do not start a second companion process on port 8765.
 
-## Quick Start
+## Start the complete local environment
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn main:app --host 127.0.0.1 --port 8765
+./scripts/start-vulnai.sh
+./scripts/stop-vulnai.sh
 ```
 
-## Supported Local Engines
+`companion/main.py` is retained as the source for existing provider API handlers and can still be run separately for isolated development, but the normal VULNAI workflow uses the unified bridge.
+
+## Existing provider routes
 
 - **Ollama (Alpaca-compatible)**: `http://127.0.0.1:11434` (`GET /api/tags`, `POST /api/chat`)
-- **Magnitude**: `http://127.0.0.1:10100` (`GET /health`, `GET /inference/v1/models`, `POST /inference/v1/chat/completions`)
 - **Custom OpenAI-Compatible Engines**: LM Studio, llama.cpp server, vLLM (loopback URLs only by default)
+- **Magnitude**: `http://127.0.0.1:10100` (`GET /health`, `GET /inference/v1/models`, `POST /inference/v1/chat/completions`); served by the bridge-specific Magnitude handlers.
+- **OpenCode**: `http://127.0.0.1:4096` (authenticated server health, read-only investigation, response retrieval, explicit permission responses).
 
 ## Security Notes
 

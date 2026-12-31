@@ -6,9 +6,10 @@ interface FindingsViewProps {
   findings: FindingRecord[];
   onUpdateStatus: (id: string, status: FindingRecord['status']) => void;
   onGoToScanner: () => void;
+  onInvestigate: (id: string) => void;
 }
 
-export function FindingsView({ findings, onUpdateStatus, onGoToScanner }: FindingsViewProps) {
+export function FindingsView({ findings, onUpdateStatus, onGoToScanner, onInvestigate }: FindingsViewProps) {
   const [severityFilter, setSeverityFilter] = useState<'all' | SeverityLevel>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | FindingRecord['status']>('all');
 
@@ -74,13 +75,14 @@ export function FindingsView({ findings, onUpdateStatus, onGoToScanner }: Findin
               <th className="py-3 px-4 font-medium">Finding</th>
               <th className="py-3 px-4 font-medium">Location</th>
               <th className="py-3 px-4 font-medium">AI Review</th>
+              <th className="py-3 px-4 font-medium">OpenCode</th>
               <th className="py-3 px-4 font-medium text-right">Status</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#1A2E27]">
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={5} className="py-10 px-4 text-center text-[#84A899]">
+                <td colSpan={6} className="py-10 px-4 text-center text-[#84A899]">
                   No findings recorded matching the active filters. Run the Security Scanner against the Vulnerability Lab to populate this register.
                 </td>
               </tr>
@@ -105,6 +107,15 @@ export function FindingsView({ findings, onUpdateStatus, onGoToScanner }: Findin
                     ) : (
                       <span className="text-[#84A899]">Not analyzed</span>
                     )}
+                  </td>
+                  <td className="py-3 px-4 whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => onInvestigate(f.id)}
+                      className="px-2.5 py-1 border border-[#29E3F5]/50 text-[#29E3F5] hover:bg-[#29E3F5]/10"
+                    >
+                      Investigate
+                    </button>
                   </td>
                   <td className="py-3 px-4 text-right">
                     <select

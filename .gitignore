@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+.local/
+.venv/
+__pycache__/
+*.py[cod]

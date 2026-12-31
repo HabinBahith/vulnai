@@ -2,13 +2,10 @@ import {
   Activity,
   Cpu,
   FileText,
-  FlaskConical,
-  Globe,
+  FolderSearch,
   LayoutDashboard,
-  ListChecks,
   Menu,
   Settings,
-  ShieldAlert,
   X,
 } from 'lucide-react';
 import type { ConnectionState, ExperienceMode, NavSection } from '../types/vulnai';
@@ -28,20 +25,16 @@ interface SidebarProps {
   onMobileOpen: () => void;
 }
 
-const NAV_ITEMS: Array<{
+const PRIMARY_NAV_ITEMS: Array<{
   id: NavSection;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   primary?: boolean;
 }> = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'ai-control-center', label: 'AI Control Center', icon: Cpu, primary: true },
-  { id: 'huggingface', label: 'Hugging Face Explorer', icon: Globe },
-  { id: 'scanner', label: 'Security Scanner', icon: ShieldAlert },
-  { id: 'lab', label: 'Vulnerability Lab', icon: FlaskConical },
-  { id: 'findings', label: 'Findings', icon: ListChecks },
+  { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'ai-control-center', label: 'AI Models', icon: Cpu },
+  { id: 'scanner', label: 'Project Scanner', icon: FolderSearch, primary: true },
   { id: 'reports', label: 'Reports', icon: FileText },
-  { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
 export function Sidebar({
@@ -71,9 +64,14 @@ export function Sidebar({
           <span className="flex h-8 w-8 items-center justify-center border border-[#34F5A5]/60 bg-[#34F5A5]/10 text-[#34F5A5] font-display font-bold text-sm">
             V
           </span>
-          <span className="font-display text-xl font-bold tracking-[0.14em] text-[#D9F2E6] whitespace-nowrap">
-            VULNAI
-          </span>
+          <div className="min-w-0">
+            <span className="block font-display text-lg font-bold tracking-[0.14em] text-[#D9F2E6] whitespace-nowrap leading-none">
+              VULNAI
+            </span>
+            <span className="block font-mono text-[10px] text-[#84A899] tracking-wider mt-0.5 whitespace-nowrap">
+              LOCAL AI AUDITOR
+            </span>
+          </div>
         </button>
         <button
           type="button"
@@ -85,7 +83,7 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Mode Switch (Progressive Disclosure) */}
+      {/* Mode Switch (Low Floor, High Ceiling) */}
       <div className="px-4 py-3 border-b border-[#1A2E27]">
         <div className="text-[11px] font-mono text-[#84A899] uppercase tracking-wider mb-2">
           Interface Mode
@@ -120,11 +118,13 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Navigation Links */}
-      <nav aria-label="Main navigation" className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-        {NAV_ITEMS.map((item) => {
+      {/* 4 Primary Navigation Links */}
+      <nav aria-label="Main navigation" className="flex-1 overflow-y-auto px-3 py-4 space-y-1.5">
+        {PRIMARY_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
-          const isActive = activeSection === item.id;
+          const isActive =
+            activeSection === item.id ||
+            (item.id === 'ai-control-center' && activeSection === 'huggingface');
           return (
             <button
               key={item.id}
@@ -153,7 +153,7 @@ export function Sidebar({
                   {connectedProviderCount}
                 </span>
               ) : null}
-              {item.id === 'findings' && findingCount > 0 ? (
+              {item.id === 'scanner' && findingCount > 0 ? (
                 <span className="font-mono text-[11px] tabular-nums text-[#F5B041] shrink-0">
                   {findingCount}
                 </span>
@@ -163,10 +163,10 @@ export function Sidebar({
         })}
       </nav>
 
-      {/* Honest Connection Summary */}
+      {/* Honest Connection Summary + Settings shortcut */}
       <div className="border-t border-[#1A2E27] p-4 space-y-2.5 text-xs font-mono bg-[#060908]">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[#84A899]">Companion</span>
+          <span className="text-[#84A899]">Local Bridge</span>
           <ConnectionStatusText state={companionState} />
         </div>
         <div className="flex items-center justify-between gap-2">
@@ -177,18 +177,31 @@ export function Sidebar({
           <span className="text-[#84A899]">Local Engines</span>
           <span className="text-[#D9F2E6] tabular-nums">{connectedProviderCount} online</span>
         </div>
+        <button
+          type="button"
+          onClick={() => {
+            onSelect('settings');
+            onMobileClose();
+          }}
+          className={`w-full mt-2 pt-2.5 border-t border-[#1A2E27] flex items-center gap-2 text-left text-xs transition-colors ${
+            activeSection === 'settings'
+              ? 'text-[#29E3F5]'
+              : 'text-[#84A899] hover:text-[#D9F2E6]'
+          }`}
+        >
+          <Settings className="h-3.5 w-3.5 shrink-0" />
+          <span>Settings</span>
+        </button>
       </div>
     </div>
   );
 
   return (
     <>
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-[264px] shrink-0 h-screen sticky top-0">
+      <aside className="hidden lg:block w-[256px] shrink-0 h-screen sticky top-0">
         {navContent}
       </aside>
 
-      {/* Mobile Drawer */}
       {mobileOpen ? (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <button
@@ -197,7 +210,7 @@ export function Sidebar({
             className="fixed inset-0 bg-black/75"
             onClick={onMobileClose}
           />
-          <aside className="relative z-10 w-[280px] max-w-[85vw] h-full">
+          <aside className="relative z-10 w-[272px] max-w-[85vw] h-full">
             {navContent}
           </aside>
         </div>
@@ -209,17 +222,17 @@ export function Sidebar({
 export function TopHeader({
   sectionLabel,
   activeModelName,
-  showControlCenterButton = true,
+  showAnalyzeButton = true,
   onOpenMobileMenu,
-  onOpenControlCenter,
+  onOpenScanner,
   onRefreshAll,
   isRefreshing,
 }: {
   sectionLabel: string;
   activeModelName: string | null;
-  showControlCenterButton?: boolean;
+  showAnalyzeButton?: boolean;
   onOpenMobileMenu: () => void;
-  onOpenControlCenter: () => void;
+  onOpenScanner: () => void;
   onRefreshAll: () => void;
   isRefreshing: boolean;
 }) {
@@ -255,13 +268,14 @@ export function TopHeader({
           <span className="hidden sm:inline">{isRefreshing ? 'Checking...' : 'Check Local AI'}</span>
           <span className="sm:hidden">{isRefreshing ? '...' : 'Refresh'}</span>
         </button>
-        {showControlCenterButton ? (
+        {showAnalyzeButton ? (
           <button
             type="button"
-            onClick={onOpenControlCenter}
+            onClick={onOpenScanner}
             className="hidden sm:inline-flex items-center gap-2 px-3.5 py-2 bg-[#34F5A5] text-[#04100B] text-xs font-mono font-semibold hover:bg-[#57F8B6] transition-colors whitespace-nowrap shrink-0"
           >
-            AI Control Center
+            <FolderSearch className="h-3.5 w-3.5" />
+            Analyze Project
           </button>
         ) : null}
       </div>

@@ -125,7 +125,7 @@ function mapRawModels(
       const id = String(m.id);
       const rawStatus = String(m.status ?? '').toLowerCase();
       const verifiedStates: LocalModel['verifiedStates'] = ['DISCOVERED'];
-      if (providerKind === 'ollama' || rawStatus === 'downloaded') {
+      if (rawStatus === 'downloaded') {
         verifiedStates.push('DOWNLOADED', 'INSTALLED');
       }
       if (rawStatus === 'loaded') {
@@ -657,3 +657,519 @@ export async function testMagnitudeInference(
     { bridgeUrl, maxTokens: 64, temperature: 0.0 }
   );
 }
+
+export async function fetchScannerAvailability(): Promise<import('../types/vulnai').ScannerAvailability[]> {
+  try {
+    const resp = await fetch('/api/scanners/status', { signal: AbortSignal.timeout(8000) });
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as { scanners?: import('../types/vulnai').ScannerAvailability[] };
+    return Array.isArray(data.scanners) ? data.scanners : [];
+  } catch {
+    return [];
+  }
+}
+
+export function uploadProjectFiles(
+  files: File[],
+  options?: {
+    projectName?: string;
+    isDemo?: boolean;
+    onProgress?: (percent: number) => void;
+  }
+): Promise<{ ok: boolean; project?: import('../types/vulnai').UploadedProject; error?: string }> {
+  return new Promise((resolve) => {
+    const formData = new FormData();
+    files.forEach((file) => {
+      formData.append('files', file, file.name);
+    });
+    if (options?.projectName?.trim()) {
+      formData.append('projectName', options.projectName.trim());
+    }
+    if (options?.isDemo) {
+      formData.append('isDemo', 'true');
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/projects/upload', true);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && options?.onProgress) {
+        options.onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      options?.onProgress?.(100);
+      try {
+        const data = JSON.parse(xhr.responseText || '{}') as {
+          project?: import('../types/vulnai').UploadedProject;
+          error?: string;
+        };
+        if (xhr.status >= 200 && xhr.status < 300 && data.project) {
+          resolve({ ok: true, project: data.project });
+        } else {
+          resolve({ ok: false, error: data.error ?? `Upload failed (HTTP ${xhr.status}).` });
+        }
+      } catch {
+        resolve({ ok: false, error: `Server returned invalid response (HTTP ${xhr.status}).` });
+      }
+    };
+    xhr.onerror = () => {
+      resolve({ ok: false, error: 'Network error during project upload.' });
+    };
+    xhr.send(formData);
+  });
+}
+
+export async function fetchDemoProjectZipFile(): Promise<File> {
+  const resp = await fetch('/api/projects/demo-zip', { signal: AbortSignal.timeout(10000) });
+  if (!resp.ok) {
+    throw new Error(`Unable to load demo ZIP archive (HTTP ${resp.status}).`);
+  }
+  const blob = await resp.blob();
+  return new File([blob], 'demo-shop-api.zip', { type: 'application/zip' });
+}
+
+export async function runProjectScanApi(
+  projectId: string
+): Promise<{ ok: boolean; result?: import('../types/vulnai').ProjectScanResult; error?: string }> {
+  try {
+    const resp = await fetch(`/api/projects/${encodeURIComponent(projectId)}/scan`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(120000),
+    });
+    const data = (await resp.json()) as import('../types/vulnai').ProjectScanResult & { error?: string };
+    if (!resp.ok) {
+      return { ok: false, error: data.error ?? `Scan failed (HTTP ${resp.status}).` };
+    }
+    return { ok: true, result: data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach scan endpoint.' };
+  }
+}
+
+export async function fetchProjectFileContent(
+  projectId: string,
+  filePath: string
+): Promise<{ ok: boolean; content?: string; language?: string; lineCount?: number; redacted?: boolean; error?: string }> {
+  try {
+    const params = new URLSearchParams({ path: filePath });
+    const resp = await fetch(`/api/projects/${encodeURIComponent(projectId)}/file?${params.toString()}`, {
+      signal: AbortSignal.timeout(10000),
+    });
+    const data = (await resp.json()) as {
+      content?: string;
+      language?: string;
+      lineCount?: number;
+      redacted?: boolean;
+      error?: string;
+    };
+    if (!resp.ok || typeof data.content !== 'string') {
+      return { ok: false, error: data.error ?? `Unable to read file (HTTP ${resp.status}).` };
+    }
+    return { ok: true, content: data.content, language: data.language, lineCount: data.lineCount, redacted: data.redacted };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed loading file preview.' };
+  }
+}
+
+export async function deleteProjectApi(projectId: string): Promise<boolean> {
+  try {
+    const resp = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+      signal: AbortSignal.timeout(8000),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+export const DEFAULT_OPENCODE_URL = 'http://127.0.0.1:4096';
+
+export function parseOpenCodeHealthPayload(
+  payload: unknown,
+  fallbackUrl = DEFAULT_OPENCODE_URL
+): import('../types/vulnai').OpenCodeStatus {
+  const checkedAt = new Date().toISOString();
+  if (!payload || typeof payload !== 'object') {
+    return {
+      url: fallbackUrl,
+      state: 'error',
+      version: null,
+      endpointChecked: null,
+      agentReady: false,
+      latencyMs: null,
+      activeSessions: 0,
+      currentSession: null,
+      pendingPermissions: [],
+      lastCheckedAt: checkedAt,
+      error: 'Bridge returned invalid JSON for OpenCode health.',
+    };
+  }
+  const d = payload as Record<string, unknown>;
+  const connected = d.connected === true;
+  const rawStatus = typeof d.status === 'string' ? d.status.toLowerCase() : '';
+  const state: import('../types/vulnai').ConnectionState = connected
+    ? 'online'
+    : rawStatus === 'offline'
+      ? 'offline'
+      : 'error';
+  const rawPerms = Array.isArray(d.pending_permissions) ? d.pending_permissions : [];
+  const pendingPermissions = rawPerms
+    .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object' && typeof (p as Record<string, unknown>).id === 'string'))
+    .map((p) => ({
+      id: String(p.id),
+      sessionId: String(p.sessionId ?? ''),
+      action: String(p.action ?? 'tool_use'),
+      resource: String(p.resource ?? ''),
+      description: String(p.description ?? 'Permission approval requested.'),
+      status: String(p.status ?? 'pending'),
+      createdAt: String(p.createdAt ?? checkedAt),
+    }));
+
+  return {
+    url: typeof d.opencode_url === 'string' ? d.opencode_url : fallbackUrl,
+    state,
+    version: typeof d.version === 'string' ? d.version : null,
+    endpointChecked: typeof d.endpoint_checked === 'string' ? d.endpoint_checked : null,
+    agentReady: d.agent_ready === true,
+    latencyMs: typeof d.latency_ms === 'number' ? d.latency_ms : null,
+    activeSessions: typeof d.active_sessions === 'number' ? d.active_sessions : 0,
+    currentSession: null,
+    pendingPermissions,
+    lastCheckedAt: checkedAt,
+    error: typeof d.error === 'string' ? d.error : connected ? null : 'OpenCode is offline.',
+  };
+}
+
+export async function checkOpenCodeConnection(
+  bridgeUrl = DEFAULT_MAGNITUDE_BRIDGE_URL,
+  opencodeUrl = DEFAULT_OPENCODE_URL
+): Promise<import('../types/vulnai').OpenCodeStatus> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  try {
+    const resp = await fetch(`${base}/api/opencode/health`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(6000),
+    });
+    const payload = await resp.json().catch(() => null);
+    if (!resp.ok && !(payload && typeof payload === 'object' && 'connected' in payload)) {
+      return {
+        url: opencodeUrl,
+        state: 'error',
+        version: null,
+        endpointChecked: null,
+        agentReady: false,
+        latencyMs: null,
+        activeSessions: 0,
+        currentSession: null,
+        pendingPermissions: [],
+        lastCheckedAt: new Date().toISOString(),
+        error: `FastAPI OpenCode health endpoint returned HTTP ${resp.status}.`,
+      };
+    }
+    return parseOpenCodeHealthPayload(payload, opencodeUrl);
+  } catch (err) {
+    const info = classifyBridgeFetchError(err, base, 'OpenCode health check');
+    return {
+      url: opencodeUrl,
+      state: info.state,
+      version: null,
+      endpointChecked: null,
+      agentReady: false,
+      latencyMs: null,
+      activeSessions: 0,
+      currentSession: null,
+      pendingPermissions: [],
+      lastCheckedAt: new Date().toISOString(),
+      error: info.message,
+    };
+  }
+}
+
+export async function createOpenCodeSessionApi(
+  projectId: string,
+  title?: string,
+  bridgeUrl = DEFAULT_MAGNITUDE_BRIDGE_URL
+): Promise<{ ok: boolean; session?: import('../types/vulnai').OpenCodeSession; error?: string }> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  try {
+    const resp = await fetch(`${base}/api/opencode/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project_id: projectId, title }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      session?: import('../types/vulnai').OpenCodeSession;
+      detail?: string;
+    };
+    if (!resp.ok || !data.session) {
+      return { ok: false, error: data.detail ?? `Unable to create OpenCode session (HTTP ${resp.status}).` };
+    }
+    return { ok: true, session: data.session };
+  } catch (err) {
+    return { ok: false, error: classifyBridgeFetchError(err, base, 'OpenCode session creation').message };
+  }
+}
+
+export async function investigateWithOpenCodeApi(
+  payload: {
+    projectId: string;
+    sessionId?: string | null;
+    finding: {
+      findingId: string;
+      ruleId: string;
+      title: string;
+      severity: string;
+      scannerLabel: string;
+      filePath: string;
+      lineNumber: number;
+      evidenceSnippet: string;
+      magnitudeAnalysis?: string | null;
+    };
+  },
+  bridgeUrl = DEFAULT_MAGNITUDE_BRIDGE_URL
+): Promise<{
+  ok: boolean;
+  investigation?: import('../types/vulnai').OpenCodeInvestigation;
+  pendingPermissions?: import('../types/vulnai').OpenCodePermissionRequest[];
+  error?: string;
+}> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  try {
+    const resp = await fetch(`${base}/api/opencode/investigate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project_id: payload.projectId,
+        session_id: payload.sessionId || undefined,
+        finding: {
+          finding_id: payload.finding.findingId,
+          rule_id: payload.finding.ruleId,
+          title: payload.finding.title,
+          severity: payload.finding.severity,
+          scanner_label: payload.finding.scannerLabel,
+          file_path: payload.finding.filePath,
+          line_number: payload.finding.lineNumber,
+          evidence_snippet: payload.finding.evidenceSnippet,
+          magnitude_analysis: payload.finding.magnitudeAnalysis ?? undefined,
+        },
+      }),
+      signal: AbortSignal.timeout(125000),
+    });
+    const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!resp.ok || data.ok !== true) {
+      return {
+        ok: false,
+        error: typeof data.detail === 'string' ? data.detail : `OpenCode investigation failed (HTTP ${resp.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      investigation: {
+        sessionId: String(data.sessionId ?? ''),
+        findingId: String(data.findingId ?? payload.finding.findingId),
+        latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : null,
+        validatedJson: data.validatedJson === true,
+        rootCause: String(data.rootCause ?? ''),
+        exploitability: String(data.exploitability ?? 'Unclear'),
+        affectedFiles: Array.isArray(data.affectedFiles) ? data.affectedFiles.map(String) : [payload.finding.filePath],
+        evidenceSummary: String(data.evidenceSummary ?? ''),
+        recommendedNextSteps: Array.isArray(data.recommendedNextSteps) ? data.recommendedNextSteps.map(String) : [],
+        rawResponse: String(data.rawResponse ?? ''),
+        investigatedAt: String(data.investigatedAt ?? new Date().toISOString()),
+      },
+      pendingPermissions: Array.isArray(data.pendingPermissions)
+        ? (data.pendingPermissions as import('../types/vulnai').OpenCodePermissionRequest[])
+        : [],
+    };
+  } catch (err) {
+    return { ok: false, error: classifyBridgeFetchError(err, base, 'OpenCode investigation').message };
+  }
+}
+
+export async function generateFixWithOpenCodeApi(
+  payload: {
+    projectId: string;
+    sessionId?: string | null;
+    finding: {
+      findingId: string;
+      ruleId: string;
+      title: string;
+      severity: string;
+      scannerLabel: string;
+      filePath: string;
+      lineNumber: number;
+      evidenceSnippet: string;
+      magnitudeAnalysis?: string | null;
+    };
+  },
+  bridgeUrl = DEFAULT_MAGNITUDE_BRIDGE_URL
+): Promise<{
+  ok: boolean;
+  proposal?: import('../types/vulnai').OpenCodePatchProposal;
+  pendingPermissions?: import('../types/vulnai').OpenCodePermissionRequest[];
+  error?: string;
+}> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  try {
+    const resp = await fetch(`${base}/api/opencode/generate-fix`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project_id: payload.projectId,
+        session_id: payload.sessionId || undefined,
+        finding: {
+          finding_id: payload.finding.findingId,
+          rule_id: payload.finding.ruleId,
+          title: payload.finding.title,
+          severity: payload.finding.severity,
+          scanner_label: payload.finding.scannerLabel,
+          file_path: payload.finding.filePath,
+          line_number: payload.finding.lineNumber,
+          evidence_snippet: payload.finding.evidenceSnippet,
+          magnitude_analysis: payload.finding.magnitudeAnalysis ?? undefined,
+        },
+      }),
+      signal: AbortSignal.timeout(125000),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      proposal?: import('../types/vulnai').OpenCodePatchProposal & {
+        pendingPermissions?: import('../types/vulnai').OpenCodePermissionRequest[];
+      };
+      detail?: string;
+    };
+    if (!resp.ok || data.ok !== true || !data.proposal) {
+      return {
+        ok: false,
+        error: data.detail ?? `OpenCode fix generation failed (HTTP ${resp.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      proposal: data.proposal,
+      pendingPermissions: data.proposal.pendingPermissions ?? [],
+    };
+  } catch (err) {
+    return { ok: false, error: classifyBridgeFetchError(err, base, 'OpenCode fix generation').message };
+  }
+}
+
+export async function respondOpenCodePermissionApi(
+  requestId: string,
+  sessionId: string,
+  decision: 'allow' | 'deny',
+  bridgeUrl = DEFAULT_MAGNITUDE_BRIDGE_URL
+): Promise<{ ok: boolean; error?: string }> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  try {
+    const resp = await fetch(`${base}/api/opencode/permissions/${encodeURIComponent(requestId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId, response: decision, remember: false }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) {
+      const d = (await resp.json().catch(() => ({}))) as { detail?: string };
+      return { ok: false, error: d.detail ?? `Permission response failed (HTTP ${resp.status}).` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: classifyBridgeFetchError(err, base, 'Permission response').message };
+  }
+}
+
+export async function applyOpenCodePatchApi(
+  projectId: string,
+  proposalId: string,
+  approved: boolean,
+  bridgeUrl = DEFAULT_MAGNITUDE_BRIDGE_URL
+): Promise<{ ok: boolean; proposal?: import('../types/vulnai').OpenCodePatchProposal; error?: string }> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  try {
+    const resp = await fetch(`${base}/api/opencode/patches/apply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project_id: projectId, proposal_id: proposalId, approved }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const d = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      proposal?: import('../types/vulnai').OpenCodePatchProposal;
+      detail?: string;
+    };
+    if (!resp.ok || !d.proposal) {
+      return { ok: false, error: d.detail ?? `Failed applying patch (HTTP ${resp.status}).` };
+    }
+    return { ok: true, proposal: d.proposal };
+  } catch (err) {
+    return { ok: false, error: classifyBridgeFetchError(err, base, 'Patch apply').message };
+  }
+}
+
+export async function rollbackOpenCodePatchApi(
+  projectId: string,
+  proposalId: string,
+  bridgeUrl = DEFAULT_MAGNITUDE_BRIDGE_URL
+): Promise<{ ok: boolean; proposal?: import('../types/vulnai').OpenCodePatchProposal; error?: string }> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  try {
+    const resp = await fetch(`${base}/api/opencode/patches/rollback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project_id: projectId, proposal_id: proposalId }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const d = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      proposal?: import('../types/vulnai').OpenCodePatchProposal;
+      detail?: string;
+    };
+    if (!resp.ok || !d.proposal) {
+      return { ok: false, error: d.detail ?? `Failed rolling back patch (HTTP ${resp.status}).` };
+    }
+    return { ok: true, proposal: d.proposal };
+  } catch (err) {
+    return { ok: false, error: classifyBridgeFetchError(err, base, 'Patch rollback').message };
+  }
+}
+
+export async function verifyOpenCodePatchApi(
+  payload: {
+    projectId: string;
+    proposalId: string;
+    originalRuleId: string;
+    originalFilePath: string;
+    originalLineNumber: number;
+  },
+  bridgeUrl = DEFAULT_MAGNITUDE_BRIDGE_URL
+): Promise<{ ok: boolean; result?: import('../types/vulnai').PatchVerificationResult; error?: string }> {
+  const base = bridgeUrl.trim().replace(/\/+$/, '');
+  try {
+    const resp = await fetch(`${base}/api/opencode/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project_id: payload.projectId,
+        proposal_id: payload.proposalId,
+        original_rule_id: payload.originalRuleId,
+        original_file_path: payload.originalFilePath,
+        original_line_number: payload.originalLineNumber,
+      }),
+      signal: AbortSignal.timeout(120000),
+    });
+    const d = (await resp.json().catch(() => ({}))) as import('../types/vulnai').PatchVerificationResult & {
+      ok?: boolean;
+      detail?: string;
+    };
+    if (!resp.ok || !d.verificationStatus) {
+      return { ok: false, error: d.detail ?? `Verification re-scan failed (HTTP ${resp.status}).` };
+    }
+    return { ok: true, result: d };
+  } catch (err) {
+    return { ok: false, error: classifyBridgeFetchError(err, base, 'Re-scan verification').message };
+  }
+}
+

@@ -84,9 +84,19 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type"],
 )
+
+try:
+    from .scanners.router import router as scanner_router
+    from .opencode_bridge import router as opencode_router
+except ImportError:
+    from scanners.router import router as scanner_router
+    from opencode_bridge import router as opencode_router
+
+app.include_router(scanner_router)
+app.include_router(opencode_router)
 
 
 @app.middleware("http")

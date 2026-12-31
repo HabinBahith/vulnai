@@ -312,16 +312,12 @@ export function safeExternalUrl(url: string): string | null {
 }
 
 export function buildDownloadInstructions(model: Pick<HfModelSummary, 'id' | 'isGguf' | 'sampleGgufFiles'>): {
-  ollama: string;
   hfCli: string;
   llamaCpp: string;
 } {
   const safeId = model.id.replace(/[^a-zA-Z0-9._/-]/g, '');
   const sampleFile = model.sampleGgufFiles[0]?.replace(/[^a-zA-Z0-9._/-]/g, '');
   return {
-    ollama: model.isGguf
-      ? `ollama run hf.co/${safeId}`
-      : `# Convert or select a GGUF variant first, then run:\nollama run hf.co/${safeId}`,
     hfCli: `huggingface-cli download ${safeId}`,
     llamaCpp: sampleFile
       ? `llama-server --hf-repo ${safeId} --hf-file ${sampleFile} --host 127.0.0.1 --port 8080`

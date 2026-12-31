@@ -1,39 +1,42 @@
 import {
   ArrowRight,
   Cpu,
-  ExternalLink,
-  Globe,
-  ShieldAlert,
+  FileCode2,
+  FolderSearch,
+  ShieldCheck,
   Terminal,
+  Upload,
 } from 'lucide-react';
 import type {
-  AiAssignments,
   CompanionStatus,
   ConnectionState,
   ExperienceMode,
-  FindingRecord,
-  HfModelSummary,
   InferenceEvent,
   LocalModel,
   NavSection,
+  OpenCodeStatus,
+  ProjectFindingRecord,
+  ProjectScanResult,
   ProviderStatus,
-  ScanRecord,
+  ScannerAvailability,
+  UploadedProject,
 } from '../types/vulnai';
-import { formatCompactNumber, safeExternalUrl } from '../utils/scanner';
-import { ConnectionStatusText, SectionHeader, SeverityText } from './StatusBadge';
+import { formatBytes } from '../utils/scanner';
+import { ConnectionStatusText, SeverityText } from './StatusBadge';
 
 interface OverviewViewProps {
   mode: ExperienceMode;
   companion: CompanionStatus;
+  openCode: OpenCodeStatus;
   providers: ProviderStatus[];
   allModels: LocalModel[];
   selectedModel: LocalModel | null;
-  assignments: AiAssignments;
   hfState: ConnectionState;
-  hfModels: HfModelSummary[];
+  scannerAvailability: ScannerAvailability[];
+  uploadedProject: UploadedProject | null;
+  projectScan: ProjectScanResult | null;
+  projectFindings: ProjectFindingRecord[];
   inferenceHistory: InferenceEvent[];
-  scans: ScanRecord[];
-  findings: FindingRecord[];
   onNavigate: (section: NavSection) => void;
   onRefreshProviders: () => void;
 }
@@ -41,136 +44,172 @@ interface OverviewViewProps {
 export function OverviewView({
   mode,
   companion,
+  openCode,
   providers,
   allModels,
   selectedModel,
-  assignments,
   hfState,
-  hfModels,
+  scannerAvailability,
+  uploadedProject,
+  projectScan,
+  projectFindings,
   inferenceHistory,
-  scans,
-  findings,
   onNavigate,
   onRefreshProviders,
 }: OverviewViewProps) {
-  const ollama = providers.find((p) => p.kind === 'ollama');
   const magnitude = providers.find((p) => p.kind === 'magnitude');
-  const connectedCount = providers.filter((p) => p.state === 'online').length;
-  const analystModel = allModels.find((m) => m.uid === assignments.security_analyst) ?? selectedModel;
+  const connectedCount =
+    (magnitude?.state === 'online' ? 1 : 0) + (openCode.state === 'online' ? 1 : 0);
+  const availableScannerCount = scannerAvailability.filter((s) => s.available).length;
+
+  const criticalCount = projectFindings.filter((f) => f.severity === 'Critical').length;
+  const highCount = projectFindings.filter((f) => f.severity === 'High').length;
 
   const statusRows = [
     {
-      label: 'LOCAL AI COMPANION',
+      label: 'FASTAPI LOCAL BRIDGE',
       state: companion.state,
       detail: companion.state === 'online' ? companion.url : `Unreachable (${companion.url})`,
     },
     {
-      label: 'OLLAMA (ALPACA-COMPATIBLE)',
-      state: ollama?.state ?? 'offline',
-      detail: ollama?.state === 'online' ? `${ollama.models.length} models` : ollama?.baseUrl ?? '127.0.0.1:11434',
+      label: 'MAGNITUDE ENGINE (PRIMARY AI)',
+      state: magnitude?.state ?? 'offline',
+      detail:
+        magnitude?.state === 'online'
+          ? `${magnitude.models.length} models · ${magnitude.magnitudeHealth?.gpu ?? 'local GPU'}`
+          : magnitude?.baseUrl ?? '127.0.0.1:10100',
     },
     {
-      label: 'MAGNITUDE ENGINE',
-      state: magnitude?.state ?? 'offline',
-      detail: magnitude?.state === 'online' ? `${magnitude.models.length} models` : magnitude?.baseUrl ?? '127.0.0.1:10100',
+      label: 'OPENCODE AGENT (OPTIONAL)',
+      state: openCode.state,
+      detail:
+        openCode.state === 'online'
+          ? `${openCode.version ? `v${openCode.version} · ` : ''}${openCode.url}`
+          : openCode.url,
     },
     {
       label: 'HUGGING FACE HUB',
       state: hfState,
-      detail: hfState === 'online' ? `${hfModels.length} live results loaded` : 'Hub API unavailable',
+      detail: hfState === 'online' ? 'Model discovery feed reachable' : 'Hub API unavailable',
     },
     {
-      label: 'ACTIVE MODEL',
+      label: 'ACTIVE ANALYSIS MODEL',
       state: selectedModel ? ('online' as ConnectionState) : ('offline' as ConnectionState),
       stateLabel: selectedModel ? 'SELECTED' : 'NONE',
-      detail: selectedModel ? `${selectedModel.id} (${selectedModel.providerName})` : 'Connect a local provider to select',
+      detail: selectedModel ? `${selectedModel.id} (${selectedModel.providerName})` : 'Select in AI Models',
     },
     {
-      label: 'SECURITY ANALYST',
-      state: analystModel ? ('online' as ConnectionState) : ('offline' as ConnectionState),
-      stateLabel: analystModel ? 'READY' : 'UNASSIGNED',
-      detail: analystModel ? analystModel.id : 'Assign a model in AI Control Center',
+      label: 'STATIC SCANNERS',
+      state: availableScannerCount > 0 ? ('online' as ConnectionState) : ('checking' as ConnectionState),
+      stateLabel: `${availableScannerCount} / ${scannerAvailability.length || 5} READY`,
+      detail:
+        scannerAvailability.length > 0
+          ? scannerAvailability
+              .filter((s) => s.available)
+              .map((s) => s.name)
+              .join(', ') || 'Checking host tools...'
+          : 'Built-in static rules active',
     },
   ];
 
-  const criticalCount = findings.filter((f) => f.severity === 'Critical').length;
-
   return (
     <div className="space-y-6">
-      <SectionHeader
-        title="Workstation Overview"
-        description="Unified status for local AI inference engines, Hugging Face Hub discovery, and authorized vulnerability assessments."
-        actions={
-          <>
-            <button
-              type="button"
-              onClick={onRefreshProviders}
-              className="px-3.5 py-2 border border-[#1A2E27] bg-[#0B110F] text-xs font-mono text-[#D9F2E6] hover:border-[#274A3E] transition-colors whitespace-nowrap"
-            >
-              Re-check Providers
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('ai-control-center')}
-              className="px-4 py-2 bg-[#34F5A5] text-[#04100B] text-xs font-mono font-semibold hover:bg-[#57F8B6] transition-colors whitespace-nowrap"
-            >
-              Open AI Control Center
-            </button>
-          </>
-        }
-      />
+      {/* Primary Hero Call-to-Action */}
+      <section className="border border-[#34F5A5]/40 bg-[#0A1310] p-6 sm:p-7 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
+        <div className="space-y-2.5 max-w-2xl">
+          <div className="font-mono text-xs text-[#34F5A5] uppercase tracking-[0.16em]">
+            Local AI Software Security Auditor
+          </div>
+          <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#D9F2E6]">
+            Audit Your Software Project Locally
+          </h2>
+          <p className="text-sm text-[#84A899] leading-relaxed">
+            Upload a ZIP project archive or individual source, dependency, and configuration files. VULNAI runs static security checks with redacted secrets, explains findings with Magnitude, and optionally investigates and proposes fixes via OpenCode.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => onNavigate('scanner')}
+            className="inline-flex items-center gap-2.5 px-5 py-3 bg-[#34F5A5] text-[#04100B] font-mono text-xs font-bold tracking-wider hover:bg-[#57F8B6] transition-colors whitespace-nowrap"
+          >
+            <Upload className="h-4 w-4" />
+            ANALYZE YOUR PROJECT
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('ai-control-center')}
+            className="inline-flex items-center gap-2 px-4 py-3 border border-[#274A3E] bg-[#060908] text-[#29E3F5] font-mono text-xs hover:border-[#29E3F5] transition-colors whitespace-nowrap"
+          >
+            <Cpu className="h-4 w-4" />
+            AI Models
+          </button>
+        </div>
+      </section>
 
       {/* Primary KPI Strip */}
       <div className="grid grid-cols-2 xl:grid-cols-4 border border-[#1A2E27] bg-[#0B110F] divide-y xl:divide-y-0 xl:divide-x divide-[#1A2E27]">
         <div className="p-4 sm:p-5">
-          <div className="font-mono text-xs text-[#84A899]">Connected Providers</div>
+          <div className="font-mono text-xs text-[#84A899]">Project Status</div>
+          <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-[#D9F2E6]">
+            {uploadedProject ? `${uploadedProject.fileCount} files` : 'No project'}
+          </div>
+          <div className="mt-1 text-xs text-[#84A899] truncate">
+            {uploadedProject
+              ? `${uploadedProject.name} · ${formatBytes(uploadedProject.totalSizeBytes)}`
+              : 'Upload ZIP or files to begin'}
+          </div>
+        </div>
+
+        <div className="p-4 sm:p-5">
+          <div className="font-mono text-xs text-[#84A899]">Total Vulnerabilities</div>
+          <div className="mt-2 font-mono text-3xl font-semibold tabular-nums text-[#F5B041]">
+            {projectFindings.length}
+          </div>
+          <div className="mt-1 text-xs text-[#84A899]">
+            {projectScan ? `${criticalCount} critical · ${highCount} high` : 'Run scan to inspect'}
+          </div>
+        </div>
+
+        <div className="p-4 sm:p-5">
+          <div className="font-mono text-xs text-[#84A899]">Local AI Services</div>
           <div className="mt-2 font-mono text-3xl font-semibold tabular-nums text-[#34F5A5]">
             {connectedCount}
-            <span className="text-base text-[#84A899] font-normal"> / {providers.length}</span>
+            <span className="text-base text-[#84A899] font-normal"> / 2</span>
           </div>
-          <div className="mt-1 text-xs text-[#84A899]">Verified via companion API</div>
+          <div className="mt-1 text-xs text-[#84A899] tabular-nums">
+            {allModels.length} Magnitude model{allModels.length === 1 ? '' : 's'} discovered
+          </div>
         </div>
 
         <div className="p-4 sm:p-5">
-          <div className="font-mono text-xs text-[#84A899]">Local Models Discovered</div>
+          <div className="font-mono text-xs text-[#84A899]">Scanners Ready</div>
           <div className="mt-2 font-mono text-3xl font-semibold tabular-nums text-[#29E3F5]">
-            {allModels.length}
-          </div>
-          <div className="mt-1 text-xs text-[#84A899]">Across Ollama, Magnitude & custom</div>
-        </div>
-
-        <div className="p-4 sm:p-5">
-          <div className="font-mono text-xs text-[#84A899]">HF Hub Discoveries</div>
-          <div className="mt-2 font-mono text-3xl font-semibold tabular-nums text-[#D9F2E6]">
-            {hfModels.length}
+            {availableScannerCount}
+            <span className="text-base text-[#84A899] font-normal"> / {scannerAvailability.length || 5}</span>
           </div>
           <div className="mt-1 text-xs text-[#84A899]">
-            {hfState === 'online' ? 'Live Hub API feed' : 'Connect to load feed'}
-          </div>
-        </div>
-
-        <div className="p-4 sm:p-5">
-          <div className="font-mono text-xs text-[#84A899]">Confirmed Findings</div>
-          <div className="mt-2 font-mono text-3xl font-semibold tabular-nums text-[#F5B041]">
-            {findings.length}
-          </div>
-          <div className="mt-1 text-xs text-[#84A899]">
-            {criticalCount} critical · static scanner evidence
+            Built-in rules + installed CLI tools
           </div>
         </div>
       </div>
 
-      {/* Prominent AI STATUS Panel + Quick Start */}
+      {/* Main Grid: System Status Console + Active Project Summary */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
         <section className="xl:col-span-7 border border-[#1A2E27] bg-[#0B110F] flex flex-col">
           <div className="px-5 py-3.5 border-b border-[#1A2E27] flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 font-display text-base font-semibold text-[#D9F2E6]">
               <Terminal className="h-4 w-4 text-[#34F5A5]" />
-              <span>AI Status Console</span>
+              <span>Local AI & Scanner Status</span>
             </div>
-            <span className="font-mono text-[11px] text-[#84A899]">
-              Live probe results only
-            </span>
+            <button
+              type="button"
+              onClick={onRefreshProviders}
+              className="font-mono text-[11px] text-[#29E3F5] hover:underline whitespace-nowrap"
+            >
+              Re-check all
+            </button>
           </div>
 
           <div className="divide-y divide-[#1A2E27] flex-1">
@@ -195,169 +234,132 @@ export function OverviewView({
           </div>
         </section>
 
-        {/* Actionable Onboarding / Companion Notice */}
         <section className="xl:col-span-5 border border-[#1A2E27] bg-[#0B110F] p-5 flex flex-col justify-between gap-5">
-          <div>
-            <div className="font-display text-base font-semibold text-[#D9F2E6]">
-              {companion.state === 'online'
-                ? 'Local Inference Workstation Ready'
-                : 'Connect Your Local AI Engines'}
-            </div>
-            <p className="mt-2 text-sm text-[#84A899] leading-relaxed">
-              {companion.state === 'online'
-                ? 'The Python FastAPI companion service is active on loopback. Manage providers, benchmark models, and run AI-assisted vulnerability analysis.'
-                : 'Browsers cannot directly inspect desktop applications. Start the included Python FastAPI companion service on 127.0.0.1:8765 to discover Ollama (Alpaca-compatible), Magnitude, and custom local endpoints honestly.'}
-            </p>
-
-            {companion.state !== 'online' ? (
-              <div className="mt-4 border border-[#1A2E27] bg-[#060908] p-3 font-mono text-xs text-[#34F5A5] overflow-x-auto">
-                <div>pip install -r companion/requirements.txt</div>
-                <div>uvicorn main:app --host 127.0.0.1 --port 8765</div>
+          {uploadedProject ? (
+            <div className="space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="font-mono text-[11px] text-[#34F5A5] uppercase tracking-wider">
+                    Active Workspace {uploadedProject.isDemoSample ? '· DEMO SAMPLE' : ''}
+                  </div>
+                  <h3 className="mt-1 font-display text-lg font-semibold text-[#D9F2E6]">
+                    {uploadedProject.name}
+                  </h3>
+                </div>
+                <FileCode2 className="h-5 w-5 text-[#29E3F5] shrink-0" />
               </div>
-            ) : null}
 
-            <div className="mt-4 space-y-2 text-xs text-[#84A899]">
-              <div>Mode: <span className="font-mono text-[#D9F2E6]">{mode === 'simple' ? 'Simple (guided defaults)' : 'Advanced (full controls)'}</span></div>
-              <div>Local security lab & Hugging Face Hub Explorer work immediately without a local GPU.</div>
+              <div className="grid grid-cols-2 gap-3 font-mono text-xs">
+                <div className="border border-[#1A2E27] bg-[#060908] p-3">
+                  <div className="text-[#84A899]">Files</div>
+                  <div className="mt-1 text-lg text-[#D9F2E6] tabular-nums">{uploadedProject.fileCount}</div>
+                </div>
+                <div className="border border-[#1A2E27] bg-[#060908] p-3">
+                  <div className="text-[#84A899]">Manifests / Configs</div>
+                  <div className="mt-1 text-lg text-[#D9F2E6] tabular-nums">
+                    {uploadedProject.manifests.length} / {uploadedProject.configFiles.length}
+                  </div>
+                </div>
+              </div>
+
+              {uploadedProject.languages.length > 0 ? (
+                <div className="space-y-1.5">
+                  <div className="font-mono text-[11px] text-[#84A899]">Detected Languages</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {uploadedProject.languages.slice(0, 6).map((l) => (
+                      <span
+                        key={l.name}
+                        className="font-mono text-[11px] px-2 py-1 border border-[#1A2E27] bg-[#060908] text-[#D9F2E6]"
+                      >
+                        {l.name} {l.percentage}%
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {projectFindings.length > 0 ? (
+                <div className="space-y-1.5 pt-2 border-t border-[#1A2E27]">
+                  <div className="font-mono text-[11px] text-[#84A899]">Top Findings</div>
+                  {projectFindings.slice(0, 3).map((f) => (
+                    <div key={f.id} className="flex items-center justify-between gap-2 text-xs font-mono">
+                      <span className="truncate text-[#D9F2E6]">{f.filePath}:{f.lineNumber}</span>
+                      <SeverityText severity={f.severity} />
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
-          </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 font-display text-base font-semibold text-[#D9F2E6]">
+                <ShieldCheck className="h-4 w-4 text-[#34F5A5]" />
+                <span>Quick Start Workflow</span>
+              </div>
+              <ol className="space-y-2.5 text-xs text-[#84A899] list-decimal pl-4 leading-relaxed">
+                <li>Upload a software project ZIP (Python, JS/TS, Java, C/C++, PHP, Go, Rust, Docker) or load the demo sample archive.</li>
+                <li>VULNAI extracts files safely without running uploaded code, detects languages, and executes available security scanners.</li>
+                <li>Review findings with syntax-highlighted code, redacted secrets, Magnitude analysis, and optional OpenCode patch review.</li>
+                <li>Download a complete PDF, JSON, or Markdown audit report.</li>
+              </ol>
+              <div className="text-[11px] font-mono text-[#84A899] pt-1">
+                Mode: <span className="text-[#D9F2E6]">{mode === 'simple' ? 'Simple' : 'Advanced'}</span> · Source code is never sent to Hugging Face or external AI APIs.
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={() => onNavigate('ai-control-center')}
+              onClick={() => onNavigate('scanner')}
               className="flex items-center justify-between gap-2 px-3.5 py-2.5 border border-[#34F5A5]/60 bg-[#34F5A5]/10 text-xs font-mono text-[#34F5A5] hover:bg-[#34F5A5]/20 transition-colors"
             >
               <span className="flex items-center gap-2 whitespace-nowrap">
-                <Cpu className="h-3.5 w-3.5" />
-                Setup Local AI
+                <FolderSearch className="h-3.5 w-3.5" />
+                {uploadedProject ? 'Open Scanner' : 'Upload Project'}
               </span>
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('scanner')}
+              onClick={() => onNavigate('reports')}
               className="flex items-center justify-between gap-2 px-3.5 py-2.5 border border-[#29E3F5]/50 bg-[#29E3F5]/10 text-xs font-mono text-[#29E3F5] hover:bg-[#29E3F5]/20 transition-colors"
             >
-              <span className="flex items-center gap-2 whitespace-nowrap">
-                <ShieldAlert className="h-3.5 w-3.5" />
-                Scan Demo Lab
-              </span>
+              <span className="whitespace-nowrap">View Reports</span>
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
         </section>
       </div>
 
-      {/* Bottom Dual Grid: Latest HF Discoveries & Activity/Assessments */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        {/* Latest Hugging Face Discoveries */}
+      {/* Recent Local AI Activity */}
+      {inferenceHistory.length > 0 ? (
         <section className="border border-[#1A2E27] bg-[#0B110F]">
-          <div className="px-5 py-3.5 border-b border-[#1A2E27] flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 font-display text-base font-semibold text-[#D9F2E6]">
-              <Globe className="h-4 w-4 text-[#29E3F5]" />
-              <span>Latest Hugging Face Discoveries</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('huggingface')}
-              className="font-mono text-xs text-[#29E3F5] hover:underline whitespace-nowrap"
-            >
-              Explore all
-            </button>
-          </div>
-          {hfModels.length === 0 ? (
-            <div className="p-6 text-sm text-[#84A899]">
-              {hfState === 'checking'
-                ? 'Querying Hugging Face Hub API...'
-                : 'No Hugging Face models loaded yet. Open Hugging Face Explorer to search live repositories.'}
-            </div>
-          ) : (
-            <div className="divide-y divide-[#1A2E27]">
-              {hfModels.slice(0, 5).map((m) => {
-                const href = safeExternalUrl(m.url);
-                return (
-                  <div key={m.id} className="px-5 py-3 flex items-center justify-between gap-4 hover:bg-[#0F1714] transition-colors">
-                    <div className="min-w-0">
-                      <div className="font-mono text-xs font-medium text-[#D9F2E6] truncate">
-                        {m.id}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] font-mono text-[#84A899]">
-                        <span>{m.parameterCount ?? 'Unknown size'}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{m.isGguf ? 'GGUF' : m.pipelineTag ?? 'model'}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">{formatCompactNumber(m.downloads)} dl</span>
-                      </div>
-                    </div>
-                    {href ? (
-                      <a
-                        href={href}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        aria-label={`Open ${m.id} on Hugging Face`}
-                        className="p-1.5 text-[#84A899] hover:text-[#29E3F5] shrink-0"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                      </a>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* Recent Security Assessments & Inference Log */}
-        <section className="border border-[#1A2E27] bg-[#0B110F]">
-          <div className="px-5 py-3.5 border-b border-[#1A2E27] flex items-center justify-between gap-3">
+          <div className="px-5 py-3.5 border-b border-[#1A2E27] flex items-center justify-between">
             <div className="font-display text-base font-semibold text-[#D9F2E6]">
-              Recent Assessments & Activity
+              Recent Local AI Reviews
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('findings')}
-              className="font-mono text-xs text-[#34F5A5] hover:underline whitespace-nowrap"
-            >
-              View findings
-            </button>
+            <span className="font-mono text-[11px] text-[#84A899]">
+              Latest {Math.min(inferenceHistory.length, 4)} events
+            </span>
           </div>
-          {scans.length === 0 && inferenceHistory.length === 0 ? (
-            <div className="p-6 text-sm text-[#84A899]">
-              No scans or inference tests recorded in this session yet. Run the Security Scanner on the demo Vulnerability Lab or click Test Inference in the AI Control Center.
-            </div>
-          ) : (
-            <div className="divide-y divide-[#1A2E27]">
-              {scans.slice(0, 3).map((scan) => (
-                <div key={scan.id} className="px-5 py-3 flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <div className="font-mono text-xs text-[#D9F2E6] truncate">
-                      Scan: {scan.targetName}
-                    </div>
-                    <div className="mt-0.5 font-mono text-[11px] text-[#84A899]">
-                      {scan.findingCount} findings · AI {scan.aiStatus.replace('_', ' ')}
-                    </div>
+          <div className="divide-y divide-[#1A2E27]">
+            {inferenceHistory.slice(0, 4).map((ev) => (
+              <div key={ev.id} className="px-5 py-3 flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="font-mono text-xs text-[#D9F2E6] truncate">
+                    {ev.purpose} · {ev.modelId}
                   </div>
-                  <SeverityText severity={scan.criticalCount > 0 ? 'Critical' : scan.highCount > 0 ? 'High' : 'Medium'} />
-                </div>
-              ))}
-              {inferenceHistory.slice(0, 3).map((ev) => (
-                <div key={ev.id} className="px-5 py-3 flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <div className="font-mono text-xs text-[#D9F2E6] truncate">
-                      Inference: {ev.modelId}
-                    </div>
-                    <div className="mt-0.5 font-mono text-[11px] text-[#84A899]">
-                      {ev.providerName} · {ev.latencyMs !== null ? `${ev.latencyMs} ms` : 'no latency'}
-                    </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-[#84A899]">
+                    {ev.providerName} · {ev.latencyMs !== null ? `${ev.latencyMs} ms` : 'no latency'}
                   </div>
-                  <ConnectionStatusText state={ev.ok ? 'online' : 'error'} labelOverride={ev.ok ? 'OK' : 'FAILED'} />
                 </div>
-              ))}
-            </div>
-          )}
+                <ConnectionStatusText state={ev.ok ? 'online' : 'error'} labelOverride={ev.ok ? 'OK' : 'FAILED'} />
+              </div>
+            ))}
+          </div>
         </section>
-      </div>
+      ) : null}
     </div>
   );
 }

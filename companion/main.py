@@ -2,7 +2,7 @@
 VULNAI Local Companion Service (FastAPI)
 
 Runs locally on loopback (127.0.0.1:8765) to discover and communicate with
-local AI inference engines (Ollama, Magnitude, LM Studio, llama.cpp, etc.)
+local AI inference engine (Magnitude), optional coding agent (OpenCode),
 and proxy Hugging Face Hub metadata safely without exposing local services
 to the public internet.
 
@@ -25,8 +25,8 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-DEFAULT_OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 DEFAULT_MAGNITUDE_URL = os.getenv("MAGNITUDE_URL", "http://127.0.0.1:10100").rstrip("/")
+DEFAULT_OPENCODE_URL = os.getenv("OPENCODE_URL", "http://127.0.0.1:4096").rstrip("/")
 HF_BASE_URL = "https://huggingface.co"
 HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 TIMEOUT_SECONDS = float(os.getenv("VULNAI_REQUEST_TIMEOUT", "10.0"))
@@ -97,7 +97,7 @@ def build_hf_headers() -> dict[str, str]:
 
 
 class ProviderTestRequest(BaseModel):
-    provider_type: Literal["ollama", "magnitude", "custom"]
+    provider_type: Literal["magnitude", "custom"]
     base_url: str
     model_id: Optional[str] = None
     api_key: Optional[str] = None
@@ -109,7 +109,7 @@ class ChatMessage(BaseModel):
 
 
 class InferenceChatRequest(BaseModel):
-    provider_type: Literal["ollama", "magnitude", "custom"]
+    provider_type: Literal["magnitude", "custom"]
     base_url: str
     model_id: str = Field(..., min_length=1, max_length=200)
     messages: list[ChatMessage] = Field(..., min_length=1, max_length=20)
@@ -124,8 +124,8 @@ async def health() -> dict[str, Any]:
         "status": "online",
         "service": "vulnai-local-companion",
         "binding": "127.0.0.1",
-        "ollama_default": DEFAULT_OLLAMA_URL,
         "magnitude_default": DEFAULT_MAGNITUDE_URL,
+        "opencode_default": DEFAULT_OPENCODE_URL,
         "system_metrics": collect_system_metrics(),
     }
 
@@ -148,55 +148,6 @@ def collect_system_metrics() -> dict[str, Any]:
     except Exception:
         pass
     return metrics
-
-
-async def fetch_ollama_models(base_url: str) -> dict[str, Any]:
-    url = f"{validate_loopback_url(base_url)}/api/tags"
-    started = time.perf_counter()
-    try:
-        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
-            resp = await client.get(url)
-        latency_ms = round((time.perf_counter() - started) * 1000, 1)
-        resp.raise_for_status()
-        payload = resp.json()
-        raw_models = payload.get("models", []) if isinstance(payload, dict) else []
-        models = []
-        for item in raw_models:
-            details = item.get("details") or {}
-            models.append(
-                {
-                    "id": item.get("name") or item.get("model"),
-                    "name": item.get("name") or item.get("model"),
-                    "family": details.get("family"),
-                    "parameter_size": details.get("parameter_size"),
-                    "quantization_level": details.get("quantization_level"),
-                    "format": details.get("format"),
-                    "size_bytes": item.get("size"),
-                    "modified_at": item.get("modified_at"),
-                    "status": "downloaded",
-                }
-            )
-        return {
-            "provider": "ollama",
-            "display_name": "Ollama (Alpaca-compatible)",
-            "associated_client": "Alpaca desktop client (uses Ollama daemon)",
-            "base_url": base_url,
-            "connected": True,
-            "latency_ms": latency_ms,
-            "models": models,
-            "error": None,
-        }
-    except Exception as exc:
-        return {
-            "provider": "ollama",
-            "display_name": "Ollama (Alpaca-compatible)",
-            "associated_client": "Alpaca desktop client (uses Ollama daemon)",
-            "base_url": base_url,
-            "connected": False,
-            "latency_ms": None,
-            "models": [],
-            "error": str(exc),
-        }
 
 
 async def fetch_magnitude_models(base_url: str) -> dict[str, Any]:
@@ -249,19 +200,13 @@ async def fetch_magnitude_models(base_url: str) -> dict[str, Any]:
 
 @app.get("/api/providers")
 async def get_providers() -> dict[str, Any]:
-    ollama = await fetch_ollama_models(DEFAULT_OLLAMA_URL)
     magnitude = await fetch_magnitude_models(DEFAULT_MAGNITUDE_URL)
     return {
         "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "providers": [ollama, magnitude],
-        "connected_count": sum(1 for p in (ollama, magnitude) if p["connected"]),
-        "total_models": len(ollama["models"]) + len(magnitude["models"]),
+        "providers": [magnitude],
+        "connected_count": 1 if magnitude["connected"] else 0,
+        "total_models": len(magnitude["models"]),
     }
-
-
-@app.get("/api/providers/ollama/models")
-async def ollama_models(base_url: str = Query(default=DEFAULT_OLLAMA_URL)) -> dict[str, Any]:
-    return await fetch_ollama_models(base_url)
 
 
 @app.get("/api/providers/magnitude/models")
@@ -272,8 +217,6 @@ async def magnitude_models(base_url: str = Query(default=DEFAULT_MAGNITUDE_URL))
 @app.post("/api/providers/test")
 async def test_provider(req: ProviderTestRequest) -> dict[str, Any]:
     safe_base = validate_loopback_url(req.base_url)
-    if req.provider_type == "ollama":
-        return await fetch_ollama_models(safe_base)
     if req.provider_type == "magnitude":
         return await fetch_magnitude_models(safe_base)
 
@@ -332,32 +275,6 @@ async def inference_chat(req: InferenceChatRequest) -> dict[str, Any]:
 
     try:
         async with httpx.AsyncClient(timeout=INFERENCE_TIMEOUT_SECONDS) as client:
-            if req.provider_type == "ollama":
-                endpoint = f"{safe_base}/api/chat"
-                body = {
-                    "model": req.model_id,
-                    "messages": messages_payload,
-                    "stream": False,
-                    "options": {"temperature": req.temperature, "num_predict": req.max_tokens},
-                }
-                resp = await client.post(endpoint, json=body, headers=headers)
-                resp.raise_for_status()
-                data = resp.json()
-                latency_ms = round((time.perf_counter() - started) * 1000, 1)
-                eval_count = data.get("eval_count")
-                eval_duration_ns = data.get("eval_duration")
-                tok_per_s = None
-                if isinstance(eval_count, (int, float)) and isinstance(eval_duration_ns, (int, float)) and eval_duration_ns > 0:
-                    tok_per_s = round(eval_count / (eval_duration_ns / 1e9), 1)
-                return {
-                    "ok": True,
-                    "provider": "ollama",
-                    "model_id": req.model_id,
-                    "content": (data.get("message") or {}).get("content", ""),
-                    "latency_ms": latency_ms,
-                    "tokens_per_second": tok_per_s,
-                }
-
             if req.provider_type == "magnitude":
                 endpoint = f"{safe_base}/inference/v1/chat/completions"
             else:

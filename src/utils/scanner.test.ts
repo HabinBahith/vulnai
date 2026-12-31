@@ -40,7 +40,7 @@ test('parseStructuredAiAnalysis validates fenced JSON response accurately', () =
     "confidence": "High"
   }
   \`\`\``;
-  const result = parseStructuredAiAnalysis(raw, 'qwen2.5-coder:7b', 'Ollama');
+  const result = parseStructuredAiAnalysis(raw, 'qwen2.5-coder', 'Magnitude');
   assert.equal(result.validatedJson, true);
   assert.equal(result.severityAssessment, 'Critical');
   assert.equal(result.confidence, 'High');
@@ -48,15 +48,16 @@ test('parseStructuredAiAnalysis validates fenced JSON response accurately', () =
 });
 
 test('parseStructuredAiAnalysis flags unparseable prose honestly as unvalidated', () => {
-  const result = parseStructuredAiAnalysis('Looks risky, check input escaping.', 'llama3:8b', 'Ollama');
+  const result = parseStructuredAiAnalysis('Looks risky, check input escaping.', 'lfm3-1.7b', 'Magnitude');
   assert.equal(result.validatedJson, false);
   assert.equal(result.confidence, 'Low');
 });
 
 test('isLoopbackUrl permits only loopback origins by default', () => {
-  assert.equal(isLoopbackUrl('http://127.0.0.1:11434').valid, true);
+  assert.equal(isLoopbackUrl('http://127.0.0.1:10100').valid, true);
+  assert.equal(isLoopbackUrl('http://127.0.0.1:4096').valid, true);
   assert.equal(isLoopbackUrl('http://localhost:8765/').normalized, 'http://localhost:8765');
-  assert.equal(isLoopbackUrl('http://192.168.1.25:11434').valid, false);
+  assert.equal(isLoopbackUrl('http://192.168.1.25:4096').valid, false);
   assert.equal(isLoopbackUrl('javascript:alert(1)').valid, false);
 });
 
@@ -78,6 +79,6 @@ test('formatBytes, safeExternalUrl, and buildDownloadInstructions behave determi
     isGguf: true,
     sampleGgufFiles: ['qwen2.5-coder-7b-instruct-q4_k_m.gguf'],
   });
-  assert.ok(cmds.ollama.includes('hf.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF'));
+  assert.ok(cmds.hfCli.includes('Qwen/Qwen2.5-Coder-7B-Instruct-GGUF'));
   assert.ok(cmds.llamaCpp.includes('qwen2.5-coder-7b-instruct-q4_k_m.gguf'));
 });

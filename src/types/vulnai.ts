@@ -10,7 +10,7 @@ export type NavSection =
 
 export type ExperienceMode = 'simple' | 'advanced';
 
-export type ProviderKind = 'ollama' | 'magnitude' | 'custom';
+export type ProviderKind = 'magnitude';
 
 export type ModelState =
   | 'DISCOVERED'
@@ -249,9 +249,183 @@ export interface ScanRecord {
 
 export interface VulnAiSettings {
   companionUrl: string;
-  ollamaUrl: string;
   magnitudeUrl: string;
+  opencodeUrl: string;
   defaultMode: ExperienceMode;
   crtScanlines: boolean;
   inferenceParams: InferenceParams;
 }
+
+export interface OpenCodePermissionRequest {
+  id: string;
+  sessionId: string;
+  action: string;
+  resource: string;
+  description: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface OpenCodeSession {
+  sessionId: string;
+  projectId: string;
+  workspaceMode: 'isolated_copy';
+  title: string;
+  createdAt: string;
+  readOnlyDefault: boolean;
+}
+
+export interface OpenCodeStatus {
+  url: string;
+  state: ConnectionState;
+  version: string | null;
+  endpointChecked: string | null;
+  agentReady: boolean;
+  latencyMs: number | null;
+  activeSessions: number;
+  currentSession: OpenCodeSession | null;
+  pendingPermissions: OpenCodePermissionRequest[];
+  lastCheckedAt: string | null;
+  error: string | null;
+}
+
+export interface OpenCodeInvestigation {
+  sessionId: string;
+  findingId: string;
+  latencyMs: number | null;
+  validatedJson: boolean;
+  rootCause: string;
+  exploitability: string;
+  affectedFiles: string[];
+  evidenceSummary: string;
+  recommendedNextSteps: string[];
+  rawResponse: string;
+  investigatedAt: string;
+}
+
+export interface OpenCodePatchProposal {
+  proposalId: string;
+  sessionId: string;
+  projectId: string;
+  findingId: string;
+  filePath: string;
+  affectedFiles: string[];
+  rootCause: string;
+  explanation: string;
+  sideEffects: string[];
+  originalCode: string;
+  proposedCode: string;
+  unifiedDiff: string;
+  status: 'pending_approval' | 'applied_unverified' | 'rolled_back' | 'verified_fixed' | 'still_present' | 'incomplete';
+  applied: boolean;
+  latencyMs: number | null;
+  createdAt: string;
+}
+
+export interface PatchVerificationResult {
+  proposalId: string;
+  verificationStatus: 'verified_fixed' | 'still_present' | 'incomplete';
+  summary: string;
+  verifiedAt: string;
+  scannersExecuted: string[];
+  remainingFindingCount: number;
+}
+
+export type VulnerabilityCategory = 'source_code' | 'secret' | 'dependency' | 'configuration';
+export type ScannerId = 'vulnai-static' | 'semgrep' | 'gitleaks' | 'trivy' | 'bandit';
+
+export interface ScannerAvailability {
+  id: ScannerId;
+  name: string;
+  purpose: string;
+  available: boolean;
+  version: string | null;
+  detail: string;
+}
+
+export interface ScannerExecutionResult {
+  id: ScannerId;
+  name: string;
+  status: 'executed' | 'unavailable' | 'failed' | 'skipped';
+  findingCount: number;
+  durationMs: number | null;
+  message: string;
+}
+
+export interface ProjectFileEntry {
+  path: string;
+  sizeBytes: number;
+  language: string;
+  isManifest: boolean;
+  isConfig: boolean;
+}
+
+export interface UploadedProject {
+  id: string;
+  name: string;
+  originalFileName: string;
+  uploadedAt: string;
+  totalSizeBytes: number;
+  fileCount: number;
+  skippedExcluded: number;
+  skippedUnsafe: Array<{ entry: string; reason: string }>;
+  languages: Array<{ name: string; files: number; percentage: number }>;
+  manifests: string[];
+  configFiles: string[];
+  files: ProjectFileEntry[];
+  isDemoSample: boolean;
+}
+
+export interface ProjectAiReview {
+  summary: string;
+  whyItMatters: string;
+  isLikelyFalsePositive: boolean;
+  falsePositiveReason?: string;
+  remediationSteps: string[];
+  suggestedSecureCode?: string;
+  confidence: 'High' | 'Medium' | 'Low';
+  validatedJson: boolean;
+  analyzedByModel: string;
+  analyzedByProvider: string;
+  analyzedAt: string;
+  rawResponse?: string;
+}
+
+export interface ProjectFindingRecord {
+  id: string;
+  projectId: string;
+  ruleId: string;
+  title: string;
+  category: VulnerabilityCategory;
+  severity: SeverityLevel;
+  filePath: string;
+  lineNumber: number;
+  endLineNumber?: number;
+  evidenceSnippet: string;
+  scanner: ScannerId;
+  scannerLabel: string;
+  confidence: 'High' | 'Medium' | 'Low';
+  verificationStatus: 'confirmed_scanner' | 'needs_review' | 'false_positive' | 'resolved';
+  description: string;
+  whyItMatters: string;
+  recommendedFix: string;
+  suggestedCode: string;
+  isRedacted?: boolean;
+  detectedAt: string;
+  aiReview?: ProjectAiReview;
+  opencodeInvestigation?: OpenCodeInvestigation;
+  patchProposal?: OpenCodePatchProposal;
+  verificationResult?: PatchVerificationResult;
+}
+
+export interface ProjectScanResult {
+  projectId: string;
+  scannedAt: string;
+  complete: boolean;
+  filesAnalyzed: number;
+  scanners: ScannerExecutionResult[];
+  findings: ProjectFindingRecord[];
+  severityCounts: Record<SeverityLevel, number>;
+  categoryCounts: Record<VulnerabilityCategory, number>;
+}
+

@@ -17,9 +17,9 @@ export function SettingsView({ settings, onSaveSettings, onClearLocalData }: Set
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const checks = [
-      { label: 'Companion URL', res: isLoopbackUrl(draft.companionUrl) },
-      { label: 'Ollama URL', res: isLoopbackUrl(draft.ollamaUrl) },
+      { label: 'FastAPI Bridge URL', res: isLoopbackUrl(draft.companionUrl) },
       { label: 'Magnitude URL', res: isLoopbackUrl(draft.magnitudeUrl) },
+      { label: 'OpenCode URL', res: isLoopbackUrl(draft.opencodeUrl) },
     ];
     const invalid = checks.find((c) => !c.res.valid);
     if (invalid) {
@@ -31,8 +31,8 @@ export function SettingsView({ settings, onSaveSettings, onClearLocalData }: Set
     onSaveSettings({
       ...draft,
       companionUrl: checks[0].res.normalized,
-      ollamaUrl: checks[1].res.normalized,
-      magnitudeUrl: checks[2].res.normalized,
+      magnitudeUrl: checks[1].res.normalized,
+      opencodeUrl: checks[2].res.normalized,
     });
     setError(null);
     setMessage('Settings saved locally.');
@@ -43,14 +43,14 @@ export function SettingsView({ settings, onSaveSettings, onClearLocalData }: Set
     <div className="space-y-6">
       <SectionHeader
         title="Settings"
-        description="Configure loopback endpoints for the Python FastAPI companion service and local AI providers, plus display preferences."
+        description="Configure loopback endpoints for the Python FastAPI bridge, Magnitude inference engine, and optional OpenCode coding agent."
       />
 
       <form onSubmit={handleSave} className="border border-[#1A2E27] bg-[#0B110F] p-5 sm:p-6 space-y-5 max-w-3xl">
         <div className="space-y-4">
           <div>
             <label htmlFor="setting-companion-url" className="block font-mono text-xs text-[#84A899] mb-1">
-              Local Companion Service URL
+              Python FastAPI Bridge URL
             </label>
             <input
               id="setting-companion-url"
@@ -63,27 +63,27 @@ export function SettingsView({ settings, onSaveSettings, onClearLocalData }: Set
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="setting-ollama-url" className="block font-mono text-xs text-[#84A899] mb-1">
-                Ollama Default Endpoint
-              </label>
-              <input
-                id="setting-ollama-url"
-                type="text"
-                value={draft.ollamaUrl}
-                onChange={(e) => setDraft({ ...draft, ollamaUrl: e.target.value })}
-                className="w-full bg-[#060908] border border-[#1A2E27] px-3 py-2 font-mono text-xs text-[#D9F2E6]"
-              />
-            </div>
-
-            <div>
               <label htmlFor="setting-magnitude-url" className="block font-mono text-xs text-[#84A899] mb-1">
-                Magnitude Default Endpoint
+                Magnitude Engine URL (Primary AI)
               </label>
               <input
                 id="setting-magnitude-url"
                 type="text"
                 value={draft.magnitudeUrl}
                 onChange={(e) => setDraft({ ...draft, magnitudeUrl: e.target.value })}
+                className="w-full bg-[#060908] border border-[#1A2E27] px-3 py-2 font-mono text-xs text-[#D9F2E6]"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="setting-opencode-url" className="block font-mono text-xs text-[#84A899] mb-1">
+                OpenCode Agent URL (Optional)
+              </label>
+              <input
+                id="setting-opencode-url"
+                type="text"
+                value={draft.opencodeUrl}
+                onChange={(e) => setDraft({ ...draft, opencodeUrl: e.target.value })}
                 className="w-full bg-[#060908] border border-[#1A2E27] px-3 py-2 font-mono text-xs text-[#D9F2E6]"
               />
             </div>

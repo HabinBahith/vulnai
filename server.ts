@@ -1,8 +1,32 @@
 import 'dotenv/config';
 import express, { Request, Response } from 'express';
 import fs from 'fs';
+import multer from 'multer';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  buildProjectMetadata,
+  createProjectWorkspace,
+  deleteProject,
+  detectAvailableScanners,
+  getDemoVulnerableProjectEntries,
+  getProject,
+  newProjectId,
+  readProjectFileSnippet,
+  runFullProjectScan,
+  saveProject,
+  type ProjectMetadata,
+} from './server/projectAnalyzer.js';
+import {
+  buildStoreZipBuffer,
+  extractZipSafely,
+  isExcludedRelativePath,
+  MAX_FILES,
+  MAX_SINGLE_FILE_BYTES,
+  MAX_UPLOAD_BYTES,
+  resolveStrictlyInside,
+  sanitizeRelativePath,
+} from './server/zipSafe.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -100,7 +124,7 @@ function extractQuantizationAndFormat(
 function inferCompatibleRuntimes(isGguf: boolean, formats: string[], tags: string[] = []): string[] {
   const runtimes: string[] = [];
   if (isGguf || tags.some((t) => t.toLowerCase() === 'gguf')) {
-    runtimes.push('Ollama', 'llama.cpp', 'LM Studio');
+    runtimes.push('Magnitude', 'llama.cpp', 'LM Studio');
   }
   if (formats.includes('safetensors') || formats.includes('PyTorch')) {
     runtimes.push('Transformers / vLLM');
@@ -190,6 +214,20 @@ function createApp() {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
 
+  const PROJECT_ID_REGEX = /^proj_[a-f0-9]{12}$/;
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+      fileSize: MAX_UPLOAD_BYTES,
+      files: MAX_FILES,
+    },
+  });
+
+  const toPublicProject = (meta: ProjectMetadata) => {
+    const { workspaceDir: _hidden, ...publicMeta } = meta;
+    return publicMeta;
+  };
+
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       status: 'ok',
@@ -197,7 +235,204 @@ function createApp() {
       timestamp: new Date().toISOString(),
       huggingfaceProxy: true,
       hasHfTokenConfigured: Boolean(process.env.HF_TOKEN?.trim()),
+      projectAnalysis: true,
     });
+  });
+
+  app.get('/api/scanners/status', async (_req: Request, res: Response) => {
+    try {
+      const scanners = await detectAvailableScanners();
+      res.json({
+        checkedAt: new Date().toISOString(),
+        scanners,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to check installed scanners.',
+        scanners: [],
+      });
+    }
+  });
+
+  app.get('/api/projects/demo-zip', (_req: Request, res: Response) => {
+    const buffer = buildStoreZipBuffer(getDemoVulnerableProjectEntries());
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="demo-shop-api.zip"');
+    res.send(buffer);
+  });
+
+  app.post('/api/projects/upload', upload.array('files', MAX_FILES), async (req: Request, res: Response) => {
+    const uploadedFiles = Array.isArray(req.files) ? req.files : [];
+    if (uploadedFiles.length === 0) {
+      res.status(400).json({ error: 'Please upload a ZIP archive or at least one project file.' });
+      return;
+    }
+
+    const projectId = newProjectId();
+    const isDemoSample = req.body?.isDemo === 'true' || req.body?.isDemo === true;
+    const requestedName = typeof req.body?.projectName === 'string' ? req.body.projectName.trim() : '';
+
+    let workspaceDir = '';
+    try {
+      workspaceDir = createProjectWorkspace(projectId);
+      const isSingleZip =
+        uploadedFiles.length === 1 &&
+        (uploadedFiles[0].originalname.toLowerCase().endsWith('.zip') ||
+          uploadedFiles[0].mimetype === 'application/zip' ||
+          uploadedFiles[0].mimetype === 'application/x-zip-compressed');
+
+      let extractedFiles: string[] = [];
+      let skippedExcluded = 0;
+      let skippedUnsafe: Array<{ entry: string; reason: string }> = [];
+      let derivedName = 'Uploaded Project';
+      let originalFileName = uploadedFiles[0].originalname;
+
+      if (isSingleZip) {
+        const zipFile = uploadedFiles[0];
+        derivedName = zipFile.originalname.replace(/\.zip$/i, '').replace(/[_-]+/g, ' ').trim() || 'Uploaded Project';
+        const extractRes = await extractZipSafely(zipFile.buffer, workspaceDir);
+        extractedFiles = extractRes.extractedFiles;
+        skippedExcluded = extractRes.skippedExcluded;
+        skippedUnsafe = extractRes.skippedUnsafe;
+      } else {
+        derivedName = uploadedFiles.length === 1 ? uploadedFiles[0].originalname : `${uploadedFiles.length} Uploaded Files`;
+        originalFileName = uploadedFiles.length === 1 ? uploadedFiles[0].originalname : `${uploadedFiles.length}-files`;
+        let totalBytes = 0;
+        for (const f of uploadedFiles) {
+          const sanitized = sanitizeRelativePath(f.originalname);
+          if (!sanitized.safe) {
+            skippedUnsafe.push({ entry: f.originalname.slice(0, 120), reason: sanitized.reason ?? 'Unsafe filename' });
+            continue;
+          }
+          if (isExcludedRelativePath(sanitized.normalized)) {
+            skippedExcluded += 1;
+            continue;
+          }
+          if (f.size > MAX_SINGLE_FILE_BYTES) {
+            skippedUnsafe.push({ entry: sanitized.normalized, reason: 'Single file exceeds size limit.' });
+            continue;
+          }
+          totalBytes += f.size;
+          if (totalBytes > MAX_UPLOAD_BYTES) {
+            throw new Error('Combined upload exceeds maximum size limit.');
+          }
+          const targetPath = resolveStrictlyInside(workspaceDir, sanitized.normalized);
+          if (!targetPath) {
+            skippedUnsafe.push({ entry: sanitized.normalized, reason: 'Path escaped workspace.' });
+            continue;
+          }
+          await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
+          await fs.promises.writeFile(targetPath, f.buffer, { mode: 0o600 });
+          extractedFiles.push(sanitized.normalized);
+        }
+      }
+
+      if (extractedFiles.length === 0) {
+        await deleteProject(projectId);
+        res.status(400).json({
+          error: 'No analyzable project files remained after safety checks and generated-folder exclusions.',
+          skippedUnsafe,
+          skippedExcluded,
+        });
+        return;
+      }
+
+      const finalName = (requestedName || derivedName).slice(0, 80);
+      const meta = buildProjectMetadata(
+        projectId,
+        finalName,
+        originalFileName.slice(0, 120),
+        workspaceDir,
+        extractedFiles,
+        skippedExcluded,
+        skippedUnsafe,
+        isDemoSample
+      );
+      saveProject(meta);
+
+      res.status(201).json({
+        project: toPublicProject(meta),
+        limits: {
+          maxUploadMb: Math.round(MAX_UPLOAD_BYTES / (1024 * 1024)),
+          maxFiles: MAX_FILES,
+        },
+      });
+    } catch (err) {
+      await deleteProject(projectId);
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to extract uploaded project safely.',
+      });
+    }
+  });
+
+  app.get('/api/projects/:projectId', (req: Request, res: Response) => {
+    const projectId = String(req.params.projectId ?? '');
+    if (!PROJECT_ID_REGEX.test(projectId)) {
+      res.status(400).json({ error: 'Invalid project identifier.' });
+      return;
+    }
+    const meta = getProject(projectId);
+    if (!meta) {
+      res.status(404).json({ error: 'Project workspace not found or already deleted.' });
+      return;
+    }
+    res.json({ project: toPublicProject(meta) });
+  });
+
+  app.post('/api/projects/:projectId/scan', async (req: Request, res: Response) => {
+    const projectId = String(req.params.projectId ?? '');
+    if (!PROJECT_ID_REGEX.test(projectId)) {
+      res.status(400).json({ error: 'Invalid project identifier.' });
+      return;
+    }
+    const meta = getProject(projectId);
+    if (!meta) {
+      res.status(404).json({ error: 'Project workspace not found. Please upload the project again.' });
+      return;
+    }
+    try {
+      const scanResult = await runFullProjectScan(meta);
+      res.json(scanResult);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Project scan encountered an unexpected error.',
+      });
+    }
+  });
+
+  app.get('/api/projects/:projectId/file', (req: Request, res: Response) => {
+    const projectId = String(req.params.projectId ?? '');
+    const rawPath = typeof req.query.path === 'string' ? req.query.path : '';
+    if (!PROJECT_ID_REGEX.test(projectId)) {
+      res.status(400).json({ error: 'Invalid project identifier.' });
+      return;
+    }
+    const sanitized = sanitizeRelativePath(rawPath);
+    if (!sanitized.safe) {
+      res.status(400).json({ error: sanitized.reason ?? 'Invalid file path.' });
+      return;
+    }
+    const meta = getProject(projectId);
+    if (!meta) {
+      res.status(404).json({ error: 'Project workspace not found.' });
+      return;
+    }
+    const snippet = readProjectFileSnippet(meta, sanitized.normalized);
+    if (!snippet) {
+      res.status(404).json({ error: 'File not found or not previewable text.' });
+      return;
+    }
+    res.json(snippet);
+  });
+
+  app.delete('/api/projects/:projectId', async (req: Request, res: Response) => {
+    const projectId = String(req.params.projectId ?? '');
+    if (!PROJECT_ID_REGEX.test(projectId)) {
+      res.status(400).json({ error: 'Invalid project identifier.' });
+      return;
+    }
+    const deleted = await deleteProject(projectId);
+    res.json({ deleted, projectId });
   });
 
   app.get('/api/huggingface/models', async (req: Request, res: Response) => {

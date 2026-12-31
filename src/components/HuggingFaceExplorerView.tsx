@@ -412,10 +412,10 @@ export function HuggingFaceExplorerView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleCopy(cmds.ollama, `cmd-${model.id}`)}
+                    onClick={() => handleCopy(cmds.hfCli, `cmd-${model.id}`)}
                     className="px-2.5 py-1.5 border border-[#1A2E27] font-mono text-[11px] text-[#84A899] hover:text-[#D9F2E6] whitespace-nowrap ml-auto"
                   >
-                    {copiedId === `cmd-${model.id}` ? 'Copied' : 'Copy Cmd'}
+                    {copiedId === `cmd-${model.id}` ? 'Copied' : 'Copy CLI'}
                   </button>
                 </div>
               </article>
@@ -535,16 +535,15 @@ export function HuggingFaceExplorerView({
                     {inspectModal.approvedReview ? (
                       <div className="space-y-3 font-mono">
                         <div className="border border-[#1A2E27] bg-[#060908] p-3">
-                          <div className="text-[11px] text-[#84A899] mb-1">Ollama Command</div>
-                          <div className="text-[#34F5A5] break-all">{cmds.ollama}</div>
+                          <div className="text-[11px] text-[#84A899] mb-1">Hugging Face CLI Download</div>
+                          <div className="text-[#34F5A5] break-all">{cmds.hfCli}</div>
                         </div>
                         <div className="border border-[#1A2E27] bg-[#060908] p-3">
-                          <div className="text-[11px] text-[#84A899] mb-1">llama.cpp Server Command</div>
+                          <div className="text-[11px] text-[#84A899] mb-1">llama.cpp / GGUF Local Server</div>
                           <div className="text-[#29E3F5] break-all">{cmds.llamaCpp}</div>
                         </div>
-                        <div className="border border-[#1A2E27] bg-[#060908] p-3">
-                          <div className="text-[11px] text-[#84A899] mb-1">Hugging Face CLI</div>
-                          <div className="text-[#D9F2E6] break-all">{cmds.hfCli}</div>
+                        <div className="border border-[#1A2E27] bg-[#060908] p-3 text-[11px] text-[#84A899]">
+                          Manage installed local models directly inside Magnitude; Hugging Face Explorer is strictly for model discovery and metadata inspection.
                         </div>
                       </div>
                     ) : null}

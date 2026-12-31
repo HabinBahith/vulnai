@@ -1,0 +1,6 @@
+{
+  "name": "VULNAI",
+  "description": "Local AI management workstation and cybersecurity analysis dashboard supporting Ollama, Magnitude, custom OpenAI-compatible endpoints, and Hugging Face Hub discovery.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

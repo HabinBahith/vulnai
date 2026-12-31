@@ -1,0 +1,117 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Chakra Petch", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-crt-bg: #060908;
+  --color-crt-surface: #0B110F;
+  --color-crt-elevated: #0F1714;
+  --color-crt-border: #1A2E27;
+  --color-crt-border-strong: #274A3E;
+
+  --color-phosphor: #34F5A5;
+  --color-phosphor-dim: #1CA66E;
+  --color-cyan-crt: #29E3F5;
+  --color-amber-crt: #F5B041;
+  --color-crimson-crt: #FF5470;
+  --color-ink: #D9F2E6;
+  --color-ink-muted: #84A899;
+}
+
+@layer base {
+  html {
+    background-color: #060908;
+    color: #D9F2E6;
+    font-family: var(--font-sans);
+    color-scheme: dark;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: #060908;
+    color: #D9F2E6;
+    overflow-x: hidden;
+  }
+
+  * {
+    border-color: #1A2E27;
+  }
+
+  :focus-visible {
+    outline: 2px solid #29E3F5;
+    outline-offset: 2px;
+  }
+}
+
+.crt-grid {
+  background-image:
+    linear-gradient(to right, rgba(52, 245, 165, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(52, 245, 165, 0.03) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+.crt-scanlines::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 60;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0px,
+    rgba(0, 0, 0, 0) 2px,
+    rgba(0, 0, 0, 0.14) 3px,
+    rgba(0, 0, 0, 0.14) 4px
+  );
+  opacity: 0.35;
+}
+
+.crt-vignette::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 59;
+  background: radial-gradient(
+    ellipse at center,
+    transparent 62%,
+    rgba(2, 5, 4, 0.55) 100%
+  );
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom crisp terminal scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #060908;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1E382F;
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #2C5446;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crt-scanlines::after {
+    display: none;
+  }
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
